@@ -114,15 +114,8 @@ class HyderabadGame {
         return;
       }
     } catch (_) {
-      // Fallback if opened without server
-      this.cityStats = [
-        { id: 'hyderabad', name: 'Hyderabad', players: 28 },
-        { id: 'bangalore', name: 'Bengaluru', players: 22 },
-        { id: 'mumbai', name: 'Mumbai', players: 17 },
-        { id: 'chennai', name: 'Chennai', players: 13 },
-        { id: 'goa', name: 'Goa', players: 8 },
-        { id: 'kolkata', name: 'Kolkata', players: 6 }
-      ];
+      // Offline / unreachable: never fabricate placeholder player counts
+      this.cityStats = [];
       this._renderCityStats();
     }
   }

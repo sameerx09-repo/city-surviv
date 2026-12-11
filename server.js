@@ -18,20 +18,22 @@ const MIME = {
   '.ico': 'image/x-icon'
 };
 
-function requestHandler(req, res) {
+async function requestHandler(req, res) {
   const parsed = new URL(req.url || '/', `http://localhost:${PORT}`);
   const urlPath = decodeURIComponent(parsed.pathname);
 
   if (urlPath === '/api/heartbeat') {
-    recordHeartbeat(parsed.searchParams.get('clientId'), parsed.searchParams.get('city'));
+    await recordHeartbeat(parsed.searchParams.get('clientId'), parsed.searchParams.get('city'));
+    const cities = await getLiveCityCounts();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ cities: getLiveCityCounts() }));
+    res.end(JSON.stringify({ cities }));
     return;
   }
 
   if (urlPath === '/api/city-stats') {
+    const cities = await getLiveCityCounts();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ cities: getLiveCityCounts() }));
+    res.end(JSON.stringify({ cities }));
     return;
   }
 

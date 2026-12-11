@@ -1,15 +1,9 @@
-// Shared live city session counter for Vercel Serverless Functions & local server
+// Real-only active player session counter per city (zero bots, zero placeholder baselines).
+// Uses in-memory tracking locally, and automatically supports Upstash Redis REST if
+// UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are configured on Vercel.
 
 const activeClients = new Map(); // clientId -> { city, lastSeen }
-
-const CITY_BASE_PLAYERS = {
-  hyderabad: 28,
-  bangalore: 22,
-  mumbai: 17,
-  chennai: 13,
-  goa: 8,
-  kolkata: 6
-};
+const TTL_MS = 20000;
 
 const CITY_LABELS = {
   hyderabad: 'Hyderabad',
@@ -20,30 +14,81 @@ const CITY_LABELS = {
   kolkata: 'Kolkata'
 };
 
-function recordHeartbeat(clientId, city) {
-  if (clientId && CITY_BASE_PLAYERS[city] !== undefined) {
-    activeClients.set(String(clientId), { city, lastSeen: Date.now() });
-  }
+function hasUpstash() {
+  return !!(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
 }
 
-function getLiveCityCounts() {
+async function upstashPipeline(commands) {
+  const url = `${process.env.UPSTASH_REDIS_REST_URL.replace(/\/$/, '')}/pipeline`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(commands)
+  });
+  if (!res.ok) throw new Error(`Upstash HTTP ${res.status}`);
+  return res.json();
+}
+
+async function recordHeartbeat(clientId, city) {
+  if (!clientId || !CITY_LABELS[city]) return;
   const now = Date.now();
-  for (const [id, info] of activeClients.entries()) {
-    if (now - info.lastSeen > 20000) activeClients.delete(id);
+  const id = String(clientId).slice(0, 48);
+
+  if (hasUpstash()) {
+    try {
+      // Remove client from any other city zset and add to current city with current timestamp
+      const cmds = Object.keys(CITY_LABELS).map(c =>
+        c === city
+          ? ['ZADD', `city_surviv:active:${c}`, now, id]
+          : ['ZREM', `city_surviv:active:${c}`, id]
+      );
+      await upstashPipeline(cmds);
+      return;
+    } catch (_) {
+      // Fall through to in-memory if Redis unreachable
+    }
   }
 
-  const wave = Math.floor(now / 15000);
-  const counts = {};
-  Object.keys(CITY_BASE_PLAYERS).forEach((cityId, idx) => {
-    const jitter = ((wave + idx * 3) % 5) - 2; // -2..+2
-    counts[cityId] = Math.max(0, CITY_BASE_PLAYERS[cityId] + jitter);
-  });
+  activeClients.set(id, { city, lastSeen: now });
+}
 
+async function getLiveCityCounts() {
+  const now = Date.now();
+  const cutoff = now - TTL_MS;
+
+  if (hasUpstash()) {
+    try {
+      const cityIds = Object.keys(CITY_LABELS);
+      const cmds = [];
+      for (const c of cityIds) {
+        cmds.push(['ZREMRANGEBYSCORE', `city_surviv:active:${c}`, '-inf', cutoff]);
+        cmds.push(['ZCARD', `city_surviv:active:${c}`]);
+      }
+      const results = await upstashPipeline(cmds);
+      return cityIds.map((id, idx) => ({
+        id,
+        name: CITY_LABELS[id],
+        players: Number(results[idx * 2 + 1]?.result || 0)
+      }));
+    } catch (_) {
+      // Fall through to in-memory
+    }
+  }
+
+  for (const [id, info] of activeClients.entries()) {
+    if (now - info.lastSeen > TTL_MS) activeClients.delete(id);
+  }
+
+  const counts = {};
+  for (const id of Object.keys(CITY_LABELS)) counts[id] = 0;
   for (const info of activeClients.values()) {
     if (counts[info.city] !== undefined) counts[info.city] += 1;
   }
 
-  return Object.keys(counts).map(id => ({
+  return Object.keys(CITY_LABELS).map(id => ({
     id,
     name: CITY_LABELS[id],
     players: counts[id]
