@@ -1,0 +1,8 @@
+{
+  "name": "city-surviv",
+  "version": "1.0.0",
+  "description": "City Surviv (India Surviv) — 6 Indian cities 2D Battle Royale (Hyderabad, Bengaluru, Chennai, Mumbai, Goa, Kolkata).",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

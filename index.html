@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>India Surviv — 6 Indian Cities 2D Battle Royale</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Full-Viewport 60 FPS Canvas 2D Game World -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- LOBBY & INTERACTIVE CITY-WISE DROP-ZONE PICKER -->
+  <div id="lobby-overlay" class="overlay">
+    <!-- Top-Right Live City Stats (>10 players ONLY; <=10 cities hidden!) -->
+    <div id="lobby-city-stats" class="city-stats-card lobby-city-stats hidden"></div>
+
+    <div class="lobby-card">
+      <div class="lobby-left">
+        <div id="brand-badge" class="brand-badge">HYDERABAD · 18 LANDMARKS · 48 COMBATANTS</div>
+        <h1 class="brand-title">INDIA <span>SURVIV</span></h1>
+        <p class="brand-sub">
+          Pick an Indian city, choose your drop landmark, start with fists, smash crates for gear &amp; Chai Adrenaline, and outlast the storm.
+        </p>
+
+        <div class="quick-drop-label">Select City Map:</div>
+        <div class="city-grid">
+          <button class="city-btn active" data-city="hyderabad">Hyderabad</button>
+          <button class="city-btn" data-city="bangalore">Bengaluru</button>
+          <button class="city-btn" data-city="chennai">Chennai</button>
+          <button class="city-btn" data-city="mumbai">Mumbai</button>
+          <button class="city-btn" data-city="goa">Goa</button>
+          <button class="city-btn" data-city="kolkata">Kolkata</button>
+        </div>
+
+        <div class="input-row">
+          <input id="player-name-input" type="text" maxlength="16" placeholder="Enter nickname (e.g. NizamBoss)" value="Hyderabadi" />
+        </div>
+
+        <div class="quick-drop-label">Quick Drop Hotspots:</div>
+        <div id="quick-poi-grid" class="quick-poi-grid">
+          <button class="quick-poi-btn" data-poi="charminar">Charminar</button>
+          <button class="quick-poi-btn" data-poi="hussainsagar">Buddha Island</button>
+          <button class="quick-poi-btn" data-poi="hitec">Cyber Towers</button>
+          <button class="quick-poi-btn" data-poi="golconda">Golconda Fort</button>
+          <button class="quick-poi-btn" data-poi="begumpet">Begumpet Runway</button>
+          <button class="quick-poi-btn" data-poi="uppal">Uppal Stadium</button>
+        </div>
+
+        <div class="quick-drop-label">Game Mode:</div>
+        <div class="diff-row two-col">
+          <button class="diff-btn active" data-mode="surviv">True Surviv (Fists Start)</button>
+          <button class="diff-btn" data-mode="explore">Sightsee Explore</button>
+        </div>
+
+        <div id="drop-selected-label" class="drop-status">Drop Point: Charminar (Laad Bazaar · Nimrah Café)</div>
+
+        <button id="btn-play" class="btn-primary">DROP INTO HYDERABAD</button>
+
+        <div class="controls-mini">
+          <span><b>WASD</b> Move</span>
+          <span><b>Mouse</b> Punch / Shoot</span>
+          <span><b>1–4</b> Guns · Fists · Frag</span>
+          <span><b>F</b> Auto / Swap</span>
+          <span><b>R</b> Reload</span>
+          <span><b>5/6/8</b> Biscuit · Chai · Biryani</span>
+          <span><b>M</b> Full Map</span>
+        </div>
+      </div>
+
+      <div class="lobby-right">
+        <div id="map-picker-header" class="map-picker-header">Click Anywhere on Hyderabad to Drop</div>
+        <canvas id="drop-map-canvas" width="512" height="512"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-GAME HUD OVERLAY -->
+  <div id="game-hud" class="hidden">
+    <!-- Top-Left: Live Minimap & Zone Timer -->
+    <div class="hud-top-left">
+      <div class="minimap-box" title="Click or press M for Full Greater Hyderabad Map">
+        <canvas id="minimap-canvas" width="168" height="168"></canvas>
+        <div class="minimap-tag">M · MAP</div>
+      </div>
+      <div class="zone-pill" id="hud-zone-timer">Heatwave in 0:35</div>
+      <div class="poi-pill" id="hud-poi-name">Greater Hyderabad</div>
+    </div>
+
+    <!-- Top-Center: Scope Zoom Selector & POI Discovery Banner -->
+    <div class="hud-top-center">
+      <div class="scope-bar">
+        <button class="scope-btn active" data-scope="1">1x</button>
+        <button class="scope-btn locked" data-scope="2">2x</button>
+        <button class="scope-btn locked" data-scope="4">4x</button>
+        <button class="scope-btn locked" data-scope="8">8x</button>
+      </div>
+      <div id="poi-banner" class="poi-banner">
+        <div id="poi-banner-title" class="poi-banner-title">CHARMINAR</div>
+        <div id="poi-banner-sub" class="poi-banner-sub">Laad Bazaar · Nimrah Café</div>
+      </div>
+    </div>
+
+    <!-- Top-Right: Alive / Kills, Settings & Killfeed -->
+    <div class="hud-top-right">
+      <div class="stats-row">
+        <div class="stat-box">
+          <div id="hud-alive" class="stat-val">48</div>
+          <div class="stat-lbl">ALIVE</div>
+        </div>
+        <div class="stat-box">
+          <div id="hud-kills" class="stat-val">0</div>
+          <div class="stat-lbl">KILLS</div>
+        </div>
+      </div>
+      <div class="util-row">
+        <button id="btn-mute" class="util-btn">SFX: On</button>
+        <button id="btn-res" class="util-btn">Res: HD</button>
+        <span id="hud-perf" class="perf-badge">60 FPS</span>
+      </div>
+      <!-- Top-Right Live City Stats (>10 players ONLY; <=10 cities omitted!) -->
+      <div id="hud-city-stats" class="city-stats-card hidden"></div>
+      <div id="hud-killfeed" class="killfeed"></div>
+    </div>
+
+    <!-- Bottom-Center: Interact Prompt, 4-Segment Chai Adrenaline & HP -->
+    <div class="hud-bottom-center">
+      <div id="hud-interact-prompt" class="interact-prompt hidden">[F] Drive Auto-Rickshaw</div>
+
+      <div class="bars-stack">
+        <div class="ammo-readout" id="hud-ammo-text">FISTS · PUNCH CRATES</div>
+        <div class="boost-segs" title="Chai Adrenaline (Seg 1-2: Regen · Seg 3-4: Speed Boost!)">
+          <div class="boost-seg"><div id="boost-seg-0" class="boost-seg-fill"></div></div>
+          <div class="boost-seg"><div id="boost-seg-1" class="boost-seg-fill"></div></div>
+          <div class="boost-seg"><div id="boost-seg-2" class="boost-seg-fill"></div></div>
+          <div class="boost-seg"><div id="boost-seg-3" class="boost-seg-fill"></div></div>
+        </div>
+        <div class="bar-track hp-track">
+          <div id="hud-hp-bar" class="bar-fill hp-fill" style="width: 100%"></div>
+          <span id="hud-hp-text" class="bar-label">100 / 100</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom-Right: Armor/Pack Badges, Consumables & 4 Weapon Slots -->
+    <div class="hud-bottom-right">
+      <div class="gear-row">
+        <span id="gear-helmet" class="gear-pill" title="Helmet Armor">H -</span>
+        <span id="gear-vest" class="gear-pill" title="Vest Armor">V -</span>
+        <span id="gear-pack" class="gear-pill" title="Backpack Capacity">BP L0</span>
+      </div>
+
+      <div class="consumables-row">
+        <button id="btn-biscuit" class="cons-btn" title="[5] Osmania Biscuit (+18 HP)">
+          <span class="cons-key">5</span>
+          <span class="cons-ico">🍪</span>
+          <span class="cons-name">Biscuit</span>
+          <span id="cnt-biscuit" class="cons-cnt">0</span>
+        </button>
+        <button id="btn-chai" class="cons-btn" title="[6] Irani Chai (+30 Adrenaline)">
+          <span class="cons-key">6</span>
+          <span class="cons-ico">☕</span>
+          <span class="cons-name">Chai</span>
+          <span id="cnt-chai" class="cons-cnt">0</span>
+        </button>
+        <button id="btn-biryani" class="cons-btn" title="[8] Dum Biryani (Full HP + Adrenaline)">
+          <span class="cons-key">8</span>
+          <span class="cons-ico">🍲</span>
+          <span class="cons-name">Biryani</span>
+          <span id="cnt-biryani" class="cons-cnt">0</span>
+        </button>
+      </div>
+
+      <div class="weapons-row">
+        <button id="slot-0" class="weapon-slot">
+          <span class="slot-key">1</span>
+          <span class="slot-name">EMPTY</span>
+          <span class="slot-ammo">-</span>
+        </button>
+        <button id="slot-1" class="weapon-slot">
+          <span class="slot-key">2</span>
+          <span class="slot-name">EMPTY</span>
+          <span class="slot-ammo">-</span>
+        </button>
+        <button id="slot-2" class="weapon-slot active">
+          <span class="slot-key">3</span>
+          <span class="slot-name">FISTS</span>
+          <span class="slot-ammo">∞</span>
+        </button>
+        <button id="slot-3" class="weapon-slot">
+          <span class="slot-key">4</span>
+          <span class="slot-name">FRAG</span>
+          <span class="slot-ammo">0</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Touch Action Buttons (only shown on touch devices) -->
+    <div id="touch-controls" class="touch-controls hidden">
+      <button id="mob-fire" class="mob-btn mob-fire">FIRE</button>
+      <button id="mob-reload" class="mob-btn mob-reload">RLD</button>
+      <button id="mob-interact" class="mob-btn mob-auto">AUTO / F</button>
+      <button id="mob-horn" class="mob-btn mob-horn">HORN</button>
+      <button id="mob-map" class="mob-btn mob-map">MAP</button>
+    </div>
+  </div>
+
+  <!-- FULL GREATER HYDERABAD INTERACTIVE MAP (M KEY) -->
+  <div id="fullmap-overlay" class="overlay hidden">
+    <div class="fullmap-card">
+      <div class="fullmap-header">
+        <span id="fullmap-title">HYDERABAD — LIVE TACTICAL MAP (Blue Dot = Hyderabad Metro)</span>
+        <button id="btn-close-map" class="util-btn">Close [M]</button>
+      </div>
+      <canvas id="fullmap-canvas" width="768" height="768"></canvas>
+    </div>
+  </div>
+
+  <!-- MATCH SUMMARY / VICTORY SCREEN -->
+  <div id="gameover-overlay" class="overlay hidden">
+    <div class="go-card">
+      <h2 id="go-title" class="go-title">WINNER WINNER BIRYANI DINNER!</h2>
+      <p id="go-sub" class="go-sub">Finished #1 of 48</p>
+      <div class="go-stats">
+        <div class="go-stat"><span>Rank</span><b id="go-rank">#1</b></div>
+        <div class="go-stat"><span>Kills</span><b id="go-kills">0</b></div>
+        <div class="go-stat"><span>Damage</span><b id="go-damage">0</b></div>
+        <div class="go-stat"><span>POIs Found</span><b id="go-pois">1 / 18</b></div>
+        <div class="go-stat"><span>Survived</span><b id="go-time">0:00</b></div>
+      </div>
+      <div class="go-actions">
+        <button id="btn-play-again" class="btn-primary">PLAY AGAIN</button>
+        <button id="btn-back-lobby" class="btn-secondary">CHANGE DROP ZONE</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/game.js"></script>
+</body>
+</html>
