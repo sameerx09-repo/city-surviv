@@ -1085,8 +1085,12 @@ class HyderabadGame {
       if (victim.items.chai > 0) this.world.spawnLoot(victim.x, victim.y, { kind: 'consumable', itemId: 'chai', amount: Math.min(2, victim.items.chai) });
       if (victim.items.biscuit > 0) this.world.spawnLoot(victim.x, victim.y, { kind: 'consumable', itemId: 'biscuit', amount: Math.min(3, victim.items.biscuit) });
 
-      const killerName = attacker ? attacker.name : 'Deccan Heatwave';
-      this._pushKillfeed(`${killerName} killed ${victim.name} with ${weaponName}`, attacker?.isPlayer || victim.isPlayer);
+      const killerName = attacker ? attacker.name : this.world.city.stormName;
+      const isNarrow = window.innerWidth <= 780;
+      const kfMsg = isNarrow
+        ? `${killerName} ▸ ${victim.name}`
+        : `${killerName} killed ${victim.name} with ${weaponName}`;
+      this._pushKillfeed(kfMsg, attacker?.isPlayer || victim.isPlayer);
 
       if (victim.isPlayer) {
         this._endMatch(false);
@@ -1673,8 +1677,15 @@ class HyderabadGame {
     const sec = Math.max(0, Math.ceil(z.timer));
     const mm = Math.floor(sec / 60);
     const ss = String(sec % 60).padStart(2, '0');
-    this.els.zoneTimer.textContent = z.state === 'wait' ? `${this.world.city.stormName} ${mm}:${ss}` : `ADVANCING ${mm}:${ss}`;
+    const isNarrow = window.innerWidth <= 780;
+    this.els.zoneTimer.textContent = z.state === 'wait'
+      ? (isNarrow ? `Zone ${mm}:${ss}` : `${this.world.city.stormName} ${mm}:${ss}`)
+      : (isNarrow ? `SHRINK ${mm}:${ss}` : `ADVANCING ${mm}:${ss}`);
     this.els.zoneTimer.classList.toggle('shrinking', z.state === 'shrink');
+
+    // Only show mobile HORN button when actively driving a vehicle
+    const hornBtn = document.getElementById('mob-horn');
+    if (hornBtn) hornBtn.classList.toggle('hidden', !p.vehicle);
 
     this.els.hpBar.style.width = `${clamp(p.hp, 0, 100)}%`;
     this.els.hpText.textContent = `${Math.ceil(p.hp)} / 100`;
@@ -2142,7 +2153,11 @@ class HyderabadGame {
     if (this.fpsAccum >= 0.5) {
       this.fpsDisplay = Math.round(this.fpsFrames / this.fpsAccum);
       this.fpsAccum = 0; this.fpsFrames = 0;
-      if (this.els.perfBadge) this.els.perfBadge.textContent = `${this.fpsDisplay} FPS · ${this.world.chunkCache.size} chunks`;
+      if (this.els.perfBadge) {
+        this.els.perfBadge.textContent = window.innerWidth <= 780
+          ? `${this.fpsDisplay} FPS`
+          : `${this.fpsDisplay} FPS · ${this.world.chunkCache.size} chunks`;
+      }
     }
 
     if (this.state === 'playing') {
