@@ -349,13 +349,49 @@ class HyderabadGame {
     if (mobFire) {
       mobFire.addEventListener('touchstart', (e) => {
         e.preventDefault(); e.stopPropagation(); sound.unlock();
+        const t = e.changedTouches[0];
+        const rect = mobFire.getBoundingClientRect();
         this.touch.fireBtnDown = true;
+        if (t && this.touch.aimId === null) {
+          this.touch.aimId = t.identifier;
+          this.touch.aimOriginX = rect.left + rect.width / 2;
+          this.touch.aimOriginY = rect.top + rect.height / 2;
+          this.touch.aimDx = 0;
+          this.touch.aimDy = 0;
+          this.touch.aimActive = true;
+        }
         this._tryFire(this.player, true);
       }, { passive: false });
-      mobFire.addEventListener('touchend', (e) => {
+
+      mobFire.addEventListener('touchmove', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const maxR = 54;
+        for (const t of e.changedTouches) {
+          if (t.identifier === this.touch.aimId) {
+            let dx = t.clientX - this.touch.aimOriginX;
+            let dy = t.clientY - this.touch.aimOriginY;
+            const d = Math.hypot(dx, dy);
+            if (d > maxR) { dx = (dx / d) * maxR; dy = (dy / d) * maxR; }
+            this.touch.aimDx = dx / maxR;
+            this.touch.aimDy = dy / maxR;
+          }
+        }
+      }, { passive: false });
+
+      const endFire = (e) => {
         e.preventDefault(); e.stopPropagation();
         this.touch.fireBtnDown = false;
-      }, { passive: false });
+        for (const t of e.changedTouches) {
+          if (t.identifier === this.touch.aimId) {
+            this.touch.aimId = null;
+            this.touch.aimDx = 0;
+            this.touch.aimDy = 0;
+            this.touch.aimActive = false;
+          }
+        }
+      };
+      mobFire.addEventListener('touchend', endFire, { passive: false });
+      mobFire.addEventListener('touchcancel', endFire, { passive: false });
     }
   }
 
@@ -422,6 +458,13 @@ class HyderabadGame {
           this.touch.aimOriginY = t.clientY;
           this.touch.aimDx = 0; this.touch.aimDy = 0;
           this.touch.aimActive = true;
+          // Tap-to-aim: immediately turn toward tapped target on right half!
+          if (this.player && this.player.alive && !this.player.vehicle) {
+            const rect = this.canvas.getBoundingClientRect();
+            const wx = (t.clientX - rect.left - rect.width / 2) / this.cam.zoom + this.cam.x;
+            const wy = (t.clientY - rect.top - rect.height / 2) / this.cam.zoom + this.cam.y;
+            this.player.angle = Math.atan2(wy - this.player.y, wx - this.player.x);
+          }
         }
       }
     }, { passive: false });
@@ -1297,9 +1340,13 @@ class HyderabadGame {
       const spd = 232 * (w.moveMul || 1) * boostMul * actionMul * terrainMul;
       this._moveEntityWithCollisions(p, mx * spd * dt, my * spd * dt);
 
-      if (this.touch.aimActive && Math.hypot(this.touch.aimDx, this.touch.aimDy) > 0.15) {
+      const aimMag = Math.hypot(this.touch.aimDx, this.touch.aimDy);
+      if (this.touch.aimActive && aimMag > 0.12) {
         p.angle = Math.atan2(this.touch.aimDy, this.touch.aimDx);
-        if (Math.hypot(this.touch.aimDx, this.touch.aimDy) > 0.72) this._tryFire(p, true);
+        if (aimMag > 0.55) this._tryFire(p, true);
+      } else if (IS_TOUCH_DEVICE && this.touch.moveId !== null && mLen > 0.18 && !this.touch.aimActive && !this.touch.fireBtnDown) {
+        // Face movement direction when walking with left stick so tapping FIRE hits what's in front!
+        p.angle = Math.atan2(my, mx);
       } else if (!IS_TOUCH_DEVICE) {
         p.angle = Math.atan2(this.mouse.worldY - p.y, this.mouse.worldX - p.x);
       }
@@ -1980,6 +2027,21 @@ class HyderabadGame {
     ctx.beginPath(); ctx.ellipse(3, 5, c.radius, c.radius * 0.82, 0, 0, Math.PI * 2); ctx.fill();
 
     ctx.rotate(c.angle);
+
+    // Subtle aim sightline on mobile so player always sees exact fire direction
+    if (IS_TOUCH_DEVICE && c.isPlayer) {
+      ctx.save();
+      ctx.strokeStyle = this.touch.aimActive || this.touch.fireBtnDown
+        ? 'rgba(250, 204, 21, 0.75)'
+        : 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 6]);
+      ctx.beginPath();
+      ctx.moveTo(c.radius + 10, 0);
+      ctx.lineTo(c.radius + (w.melee ? 52 : 165), 0);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Visible Backpack strapped behind shoulders (Surviv.io style!)
     if (c.backpack > 0) {
