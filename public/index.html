@@ -7,6 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>India Surviv — 6 Indian Cities 2D Battle Royale</title>
   <link rel="stylesheet" href="styles.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <!-- Full-Viewport 60 FPS Canvas 2D Game World -->
@@ -59,6 +60,34 @@
 
         <button id="btn-play" class="btn-primary">DROP INTO HYDERABAD</button>
 
+        <!-- ZERO-SIGNUP FRIEND INVITE ROOMS (MAX 10 PLAYERS) -->
+        <div class="room-box">
+          <div class="room-box-head">
+            <span>PLAY WITH FRIENDS (NO SIGNUP · MAX 10)</span>
+            <span id="room-count-badge" class="room-count hidden">1 / 10</span>
+          </div>
+
+          <div id="room-idle-controls" class="room-idle-row">
+            <button id="btn-create-room" class="btn-room-create">Create Friend Room</button>
+            <div class="room-join-inline">
+              <input id="room-code-input" type="text" maxlength="8" placeholder="Code" />
+              <button id="btn-join-room" class="btn-room-join">Join</button>
+            </div>
+          </div>
+
+          <div id="room-active-panel" class="room-active hidden">
+            <div class="room-share-row">
+              <span id="room-code-display" class="room-code-pill">ROOM: -----</span>
+              <button id="btn-copy-link" class="btn-room-mini">Copy Link</button>
+              <button id="btn-wa-share" class="btn-room-mini wa">WhatsApp</button>
+              <button id="btn-leave-room" class="btn-room-mini danger">Leave</button>
+            </div>
+            <div id="room-roster" class="room-roster"></div>
+          </div>
+
+          <div id="room-status-msg" class="room-status-msg hidden"></div>
+        </div>
+
         <div class="controls-mini">
           <span><b>WASD</b> Move</span>
           <span><b>Mouse</b> Punch / Shoot</span>
@@ -101,6 +130,7 @@
         <div id="poi-banner-title" class="poi-banner-title">CHARMINAR</div>
         <div id="poi-banner-sub" class="poi-banner-sub">Laad Bazaar · Nimrah Café</div>
       </div>
+      <div id="spectate-banner" class="spectate-banner hidden">SPECTATING FRIENDS · HOSTING MATCH</div>
     </div>
 
     <!-- Top-Right: Alive / Kills, Settings & Killfeed -->

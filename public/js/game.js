@@ -11,6 +11,7 @@ import { CITIES, CITY_ORDER } from './cities.js';
 import { CityWorld } from './world.js';
 import { getSprites } from './sprites.js';
 import { sound } from './audio.js';
+import { RoomNet, MAX_ROOM_PLAYERS } from './net.js';
 
 function clamp(v, min, max) { return v < min ? min : v > max ? max : v; }
 function lerp(a, b, t) { return a + (b - a) * t; }
@@ -95,12 +96,138 @@ class HyderabadGame {
     this.fpsDisplay = 60;
     this.matchTime = 0;
 
+    // Friend Room WebRTC Netcode state
+    this.remoteInputs = new Map(); // peerId -> latest input
+    this.pendingGuestActs = [];
+    this.snapTimer = 0;
+    this.inputSendTimer = 0;
+    this.obsById = new Map();
+    this.guestAliveCount = TOTAL_COMBATANTS;
+    this.spectating = false;
+
+    this.net = new RoomNet({
+      onStatus: (msg) => this._setRoomStatus(msg, false),
+      onError: (msg) => {
+        this._setRoomStatus(msg, true);
+        this._syncRoomUI();
+        if (this.state === 'playing' && this.net.role === 'solo') {
+          this.state = 'lobby';
+          this.els.hud.classList.add('hidden');
+          this.els.gameover.classList.add('hidden');
+          this.els.lobby.classList.remove('hidden');
+        }
+      },
+      onRoomReady: (info) => {
+        this._syncRoomUI();
+        this._updateUrlRoom(info.roomCode, info.cityId);
+        this._setRoomStatus(`Room ${info.roomCode} ready! Share link with up to ${MAX_ROOM_PLAYERS - 1} friends.`, false);
+      },
+      onRosterUpdate: (info) => {
+        if (this.net.role === 'guest' && info.cityId && info.cityId !== this.selectedCityId) {
+          this._selectCity(info.cityId, true);
+        }
+        this._syncRoomUI();
+      },
+      onGuestInput: (peerId, msg) => {
+        const prev = this.remoteInputs.get(peerId) || { mx: 0, my: 0, ang: 0, fire: false, acts: [] };
+        const mergedActs = prev.acts ? prev.acts.concat(msg.acts || []) : (msg.acts || []);
+        this.remoteInputs.set(peerId, {
+          mx: Number(msg.mx) || 0,
+          my: Number(msg.my) || 0,
+          ang: Number(msg.ang) || 0,
+          fire: !!msg.fire,
+          acts: mergedActs.slice(-10)
+        });
+      },
+      onGuestLeave: (peerId) => {
+        this.remoteInputs.delete(peerId);
+        const c = this.combatants.find(x => x.peerId === peerId && x.alive);
+        if (c) this._damageCombatant(c, 999, null, 'Disconnected');
+      },
+      onMatchStart: (msg) => this._startGuestMatch(msg),
+      onSnapshot: (snap) => this._applyGuestSnapshot(snap),
+      onEvent: (ev) => this._handleGuestEvent(ev),
+      onMatchOver: (summary) => this._handleGuestMatchOver(summary)
+    });
+
     this._bindUI();
     this._bindInputs();
     this._selectCity('hyderabad', false);
+    this._checkUrlInvite();
     this._pollCityStats();
     setInterval(() => this._pollCityStats(), 5000);
     requestAnimationFrame((t) => this._loop(t));
+  }
+
+  _setRoomStatus(msg, isErr = false) {
+    if (!this.els?.roomStatus) return;
+    this.els.roomStatus.textContent = msg || '';
+    this.els.roomStatus.classList.toggle('hidden', !msg);
+    this.els.roomStatus.classList.toggle('err', !!isErr);
+  }
+
+  _getInviteUrl() {
+    const u = new URL(window.location.href);
+    u.search = '';
+    if (this.net.roomCode) {
+      u.searchParams.set('room', this.net.roomCode);
+      u.searchParams.set('city', this.selectedCityId);
+    }
+    return u.toString();
+  }
+
+  _updateUrlRoom(code, cityId) {
+    try {
+      const u = new URL(window.location.href);
+      if (code) {
+        u.searchParams.set('room', code);
+        u.searchParams.set('city', cityId);
+      } else {
+        u.searchParams.delete('room');
+        u.searchParams.delete('city');
+      }
+      window.history.replaceState({}, '', u.toString());
+    } catch (_) {}
+  }
+
+  _checkUrlInvite() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const city = params.get('city');
+      const room = params.get('room');
+      if (city && CITIES[city]) this._selectCity(city, true);
+      if (room) {
+        const clean = room.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+        if (this.els.roomCodeInput) this.els.roomCodeInput.value = clean;
+        this._setRoomStatus(`Invite link for Room ${clean} — type your nickname & tap Join!`, false);
+      }
+    } catch (_) {}
+  }
+
+  _syncRoomUI() {
+    const inRoom = this.net.role === 'host' || this.net.role === 'guest';
+    this.els.roomIdle.classList.toggle('hidden', inRoom);
+    this.els.roomActive.classList.toggle('hidden', !inRoom);
+    this.els.roomCount.classList.toggle('hidden', !inRoom);
+
+    if (inRoom) {
+      this.els.roomCodeDisplay.textContent = `ROOM: ${this.net.roomCode}`;
+      this.els.roomCount.textContent = `${this.net.roster.length} / ${MAX_ROOM_PLAYERS}`;
+      this.els.roomRoster.innerHTML = this.net.roster
+        .map(r => `<span class="roster-chip ${r.isHost ? 'host' : ''}">${r.isHost ? '★ ' : ''}${r.name}</span>`)
+        .join('');
+
+      if (this.net.role === 'host') {
+        this.els.playBtn.disabled = false;
+        this.els.playBtn.textContent = `START MATCH (${this.net.roster.length} ${this.net.roster.length === 1 ? 'PLAYER' : 'FRIENDS'})`;
+      } else {
+        this.els.playBtn.disabled = true;
+        this.els.playBtn.textContent = 'WAITING FOR HOST TO START...';
+      }
+    } else {
+      this.els.playBtn.disabled = false;
+      this.els.playBtn.textContent = `DROP INTO ${this.world.city.name.toUpperCase()}`;
+    }
   }
 
   async _pollCityStats() {
@@ -177,6 +304,7 @@ class HyderabadGame {
           if (poi) {
             this.selectedDrop = { x: poi.x + 135, y: poi.y + 135, poiName: poi.name };
             this.els.dropLabel.textContent = `Drop Point: ${poi.name} (${poi.sub})`;
+            this.net.updateMyDrop(this.selectedDrop.x, this.selectedDrop.y);
             this._renderDropMap();
           }
         });
@@ -190,6 +318,12 @@ class HyderabadGame {
     this.cam.x = defPoi.x;
     this.cam.y = defPoi.y;
     this._renderDropMap();
+    if (this.net?.role === 'host') {
+      this.net.setHostCity(cityId);
+      this.net.updateMyDrop(this.selectedDrop.x, this.selectedDrop.y);
+      this._updateUrlRoom(this.net.roomCode, cityId);
+    }
+    this._syncRoomUI();
     this._pollCityStats();
   }
 
@@ -252,14 +386,60 @@ class HyderabadGame {
       mapPickerHeader: document.getElementById('map-picker-header'),
       fullMapTitle: document.getElementById('fullmap-title'),
       lobbyCityStats: document.getElementById('lobby-city-stats'),
-      hudCityStats: document.getElementById('hud-city-stats')
+      hudCityStats: document.getElementById('hud-city-stats'),
+      roomIdle: document.getElementById('room-idle-controls'),
+      roomActive: document.getElementById('room-active-panel'),
+      roomCount: document.getElementById('room-count-badge'),
+      roomCodeDisplay: document.getElementById('room-code-display'),
+      roomCodeInput: document.getElementById('room-code-input'),
+      roomRoster: document.getElementById('room-roster'),
+      roomStatus: document.getElementById('room-status-msg'),
+      spectateBanner: document.getElementById('spectate-banner')
     };
 
     if (IS_TOUCH_DEVICE) this.els.resBtn.textContent = 'Res: Eco';
 
-    // 6-City Selector buttons
+    // Friend Room buttons (zero-signup!)
+    document.getElementById('btn-create-room').addEventListener('click', () => {
+      sound.unlock();
+      const name = (this.els.playerName.value || '').trim() || 'Host';
+      try { this.net.createRoom(name, this.selectedCityId, this.selectedDrop); }
+      catch (err) { this._setRoomStatus(err.message, true); }
+    });
+    document.getElementById('btn-join-room').addEventListener('click', () => {
+      sound.unlock();
+      const code = this.els.roomCodeInput.value;
+      const name = (this.els.playerName.value || '').trim() || 'Friend';
+      try { this.net.joinRoom(code, name, this.selectedDrop); }
+      catch (err) { this._setRoomStatus(err.message, true); }
+    });
+    this.els.roomCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('btn-join-room').click();
+    });
+    document.getElementById('btn-copy-link').addEventListener('click', (e) => {
+      const url = this._getInviteUrl();
+      navigator.clipboard?.writeText(url).catch(() => {});
+      e.target.textContent = 'Copied!';
+      setTimeout(() => { e.target.textContent = 'Copy Link'; }, 1500);
+    });
+    document.getElementById('btn-wa-share').addEventListener('click', () => {
+      const url = this._getInviteUrl();
+      const txt = `Join my ${this.world.city.name} battle royale room (no signup, max 10 friends)! ${url}`;
+      window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, '_blank');
+    });
+    document.getElementById('btn-leave-room').addEventListener('click', () => {
+      this.net.destroy();
+      this._updateUrlRoom(null, null);
+      this._setRoomStatus('', false);
+      this._syncRoomUI();
+    });
+
+    // 6-City Selector buttons (Guests follow Host's city!)
     document.querySelectorAll('.city-btn').forEach(btn => {
-      btn.addEventListener('click', () => this._selectCity(btn.dataset.city, true));
+      btn.addEventListener('click', () => {
+        if (this.net.role === 'guest') return;
+        this._selectCity(btn.dataset.city, true);
+      });
     });
 
     // Game Mode selector (Authentic Surviv vs Sightsee Explore)
@@ -287,16 +467,33 @@ class HyderabadGame {
         poiName: minD < 680 ? nearest.name : `Near ${nearest.name}`
       };
       this.els.dropLabel.textContent = `Drop Point: ${this.selectedDrop.poiName}`;
+      this.net.updateMyDrop(this.selectedDrop.x, this.selectedDrop.y);
       this._renderDropMap();
     });
 
-    this.els.playBtn.addEventListener('click', () => { sound.unlock(); this.startMatch(); });
-    this.els.playAgainBtn.addEventListener('click', () => { sound.unlock(); this.startMatch(); });
+    this.els.playBtn.addEventListener('click', () => {
+      if (this.net.role === 'guest') return;
+      sound.unlock();
+      this.startMatch();
+    });
+    this.els.playAgainBtn.addEventListener('click', () => {
+      if (this.net.role === 'guest') {
+        this.els.gameover.classList.add('hidden');
+        this.els.hud.classList.add('hidden');
+        this.els.lobby.classList.remove('hidden');
+        this.state = 'lobby';
+        this._syncRoomUI();
+        return;
+      }
+      sound.unlock();
+      this.startMatch();
+    });
     this.els.backLobbyBtn.addEventListener('click', () => {
       this.state = 'lobby';
       this.els.gameover.classList.add('hidden');
       this.els.hud.classList.add('hidden');
       this.els.lobby.classList.remove('hidden');
+      this._syncRoomUI();
       this._renderDropMap();
     });
 
@@ -316,6 +513,7 @@ class HyderabadGame {
         const s = Number(btn.dataset.scope);
         if (this.player && this.player.scopesUnlocked.has(s)) {
           this.player.activeScope = s;
+          if (this.net?.role === 'guest') this._queueGuestAct({ k: 'scope', v: s });
           this._syncHUD();
         }
       });
@@ -540,6 +738,8 @@ class HyderabadGame {
       id: cfg.id,
       name: cfg.name,
       isPlayer: !!cfg.isPlayer,
+      isHuman: !!cfg.isHuman || !!cfg.isPlayer,
+      peerId: cfg.peerId || null,
       x: cfg.x,
       y: cfg.y,
       angle: Math.random() * Math.PI * 2,
@@ -606,9 +806,18 @@ class HyderabadGame {
     return { x: 4160, y: 5820 };
   }
 
+  _indexWorldObstacles() {
+    this.obsById.clear();
+    for (const o of this.world.obstacles) {
+      this.obsById.set(o.id, o);
+    }
+  }
+
   startMatch() {
-    this.world = new CityWorld(this.selectedCityId, Math.floor(Math.random() * 999999) + 1);
+    const seed = Math.floor(Math.random() * 999999) + 1;
+    this.world = new CityWorld(this.selectedCityId, seed);
     this.world.lowResTerrain = this.lowRes;
+    this._indexWorldObstacles();
     const pois = this.world.pois;
     const city = this.world.city;
     this.combatants = [];
@@ -618,11 +827,14 @@ class HyderabadGame {
     this.skulls = [];
     this.floatTexts = [];
     this.killfeed = [];
+    this.remoteInputs.clear();
     this.discoveredPois.clear();
     this.currentPoi = null;
     this.matchTime = 0;
     this.fullMapOpen = false;
+    this.spectating = false;
     this.shake = 0;
+    this.els.spectateBanner?.classList.add('hidden');
 
     // Random city final-circle POI each match
     const finalPoi = pois[Math.floor(Math.random() * pois.length)];
@@ -637,19 +849,40 @@ class HyderabadGame {
       dps: ZONE_PHASES[0].dps
     };
 
-    // Spawn Player with FISTS ONLY (authentic Surviv.io!)
+    // Spawn Host Player with FISTS ONLY
     const pPos = this._safeSpawnPoint(this.selectedDrop.x, this.selectedDrop.y);
     const pName = (this.els.playerName.value || '').trim() || 'Player';
     this.player = this._createCombatant({
-      id: 0, name: pName, isPlayer: true,
+      id: 0, name: pName, isPlayer: true, isHuman: true, peerId: this.net.myId,
       x: pPos.x, y: pPos.y, color: '#facc15'
     });
     this.combatants.push(this.player);
 
-    // Spawn 47 AI Bots — ALL starting with FISTS ONLY across selected city's POIs
+    // Spawn Connected Friends (up to 9 guests -> max 10 real players!)
+    const friendColors = ['#38bdf8', '#f472b6', '#4ade80', '#fb923c', '#c084fc', '#2dd4bf', '#f87171', '#a3e635', '#e879f9'];
+    const idMap = {};
+    let nextIdx = 1;
+    if (this.net.role === 'host') {
+      const guests = this.net.roster.filter(r => !r.isHost).slice(0, MAX_ROOM_PLAYERS - 1);
+      guests.forEach((g, idx) => {
+        const ang = ((idx + 1) / (guests.length + 1)) * Math.PI * 2 + 0.4;
+        const rawX = g.dropX || this.selectedDrop.x;
+        const rawY = g.dropY || this.selectedDrop.y;
+        const gPos = this._safeSpawnPoint(rawX + Math.cos(ang) * 78, rawY + Math.sin(ang) * 78);
+        const friend = this._createCombatant({
+          id: nextIdx, name: g.name, isPlayer: false, isHuman: true, peerId: g.id,
+          x: gPos.x, y: gPos.y, color: friendColors[idx % friendColors.length]
+        });
+        this.combatants.push(friend);
+        idMap[g.id] = nextIdx;
+        nextIdx++;
+      });
+    }
+
+    // Backfill remaining slots up to TOTAL_COMBATANTS with AI bots (all FISTS ONLY!)
     const minPlayerDist = this.gameMode === 'explore' ? 1100 : 480;
     const botPalette = ['#f4d3a1', '#e8b88a', '#d9a477', '#60a5fa', '#f87171', '#4ade80', '#c084fc'];
-    for (let i = 1; i < TOTAL_COMBATANTS; i++) {
+    for (let i = nextIdx; i < TOTAL_COMBATANTS; i++) {
       let pos = null;
       for (let tries = 0; tries < 8; tries++) {
         const candPoi = pois[(i + tries * 3) % pois.length];
@@ -667,10 +900,19 @@ class HyderabadGame {
       }
 
       const bot = this._createCombatant({
-        id: i, name: BOT_NAMES[(i - 1) % BOT_NAMES.length], isPlayer: false,
+        id: i, name: BOT_NAMES[(i - 1) % BOT_NAMES.length], isPlayer: false, isHuman: false,
         x: pos.x, y: pos.y, color: botPalette[i % botPalette.length]
       });
       this.combatants.push(bot);
+    }
+
+    if (this.net.role === 'host') {
+      this.net.broadcastStart({
+        cityId: this.selectedCityId,
+        seed,
+        gameMode: this.gameMode,
+        idMap
+      });
     }
 
     this.els.poiName.textContent = city.name;
@@ -688,6 +930,56 @@ class HyderabadGame {
     this._pollCityStats();
   }
 
+  _startGuestMatch(msg) {
+    this.selectedCityId = msg.cityId || this.selectedCityId;
+    this.gameMode = msg.gameMode || 'surviv';
+    this.world = new CityWorld(this.selectedCityId, msg.seed || 500001);
+    this.world.lowResTerrain = this.lowRes;
+    this._indexWorldObstacles();
+
+    this.combatants = [];
+    this.bullets = [];
+    this.grenades = [];
+    this.particles = [];
+    this.skulls = [];
+    this.floatTexts = [];
+    this.killfeed = [];
+    this.pendingGuestActs = [];
+    this.discoveredPois.clear();
+    this.currentPoi = null;
+    this.matchTime = 0;
+    this.fullMapOpen = false;
+    this.spectating = false;
+    this.guestAliveCount = TOTAL_COMBATANTS;
+    this.els.spectateBanner?.classList.add('hidden');
+
+    const myCid = msg.idMap ? msg.idMap[this.net.myId] : 1;
+    this.player = this._createCombatant({
+      id: myCid || 1,
+      name: (this.els.playerName.value || '').trim() || 'Friend',
+      isPlayer: true, isHuman: true, peerId: this.net.myId,
+      x: this.selectedDrop.x, y: this.selectedDrop.y, color: '#38bdf8'
+    });
+    this.combatants = [this.player];
+    this.cam.x = this.player.x;
+    this.cam.y = this.player.y;
+    this.cam.zoom = 1;
+
+    this.els.poiName.textContent = this.world.city.name;
+    this.state = 'playing';
+    this.els.lobby.classList.add('hidden');
+    this.els.gameover.classList.add('hidden');
+    this.els.fullmap.classList.add('hidden');
+    this.els.hud.classList.remove('hidden');
+    if (IS_TOUCH_DEVICE) this.els.touchLayer.classList.remove('hidden');
+    this._syncHUD();
+  }
+
+  _queueGuestAct(act) {
+    this.pendingGuestActs.push(act);
+    this._sendGuestInput(true);
+  }
+
   _activeWeapon(c) {
     const slot = c.slots[c.activeSlot];
     if (!slot) return WEAPONS.fists;
@@ -700,6 +992,10 @@ class HyderabadGame {
   }
 
   _switchWeapon(c, slotIdx) {
+    if (this.net.role === 'guest' && c?.isPlayer) {
+      this._queueGuestAct({ k: 'slot', v: slotIdx });
+      return;
+    }
     if (!c || !c.alive || c.vehicle) return;
     if (slotIdx < 2 && !c.slots[slotIdx]) return;
     if (slotIdx === 3 && (c.slots[3]?.count || 0) <= 0) return;
@@ -715,12 +1011,17 @@ class HyderabadGame {
     if (list.length <= 1) return;
     const idx = list.indexOf(c.activeScope);
     c.activeScope = list[(idx + 1) % list.length];
+    if (this.net.role === 'guest' && c.isPlayer) this._queueGuestAct({ k: 'scope', v: c.activeScope });
     this._syncHUD();
   }
 
-  _cancelAction(c) { if (c) c.action = null; }
+  _cancelAction(c) {
+    if (this.net.role === 'guest' && c?.isPlayer) { this._queueGuestAct({ k: 'cancel' }); return; }
+    if (c) c.action = null;
+  }
 
   _startReload(c) {
+    if (this.net.role === 'guest' && c?.isPlayer) { this._queueGuestAct({ k: 'reload' }); return; }
     if (!c || !c.alive || c.vehicle) return;
     if (c.activeSlot >= 2) return;
     const slot = c.slots[c.activeSlot];
@@ -733,6 +1034,7 @@ class HyderabadGame {
   }
 
   _startConsume(c, itemId) {
+    if (this.net.role === 'guest' && c?.isPlayer) { this._queueGuestAct({ k: 'consume', v: itemId }); return; }
     if (!c || !c.alive || c.vehicle) return;
     if ((c.items[itemId] || 0) <= 0) return;
     const def = CONSUMABLES[itemId];
@@ -743,6 +1045,7 @@ class HyderabadGame {
   }
 
   _interact(c) {
+    if (this.net.role === 'guest' && c?.isPlayer) { this._queueGuestAct({ k: 'interact' }); return; }
     if (!c || !c.alive) return;
 
     // 1. Exit Auto-Rickshaw
@@ -881,6 +1184,10 @@ class HyderabadGame {
   }
 
   _tryFire(c, isClick = false) {
+    if (this.net.role === 'guest' && c?.isPlayer) {
+      if (isClick) this._queueGuestAct({ k: 'fireClick' });
+      return;
+    }
     if (!c || !c.alive || c.vehicle || c.fireCooldown > 0) return;
     if (c.action && c.action.type === 'reload') return;
 
@@ -971,6 +1278,9 @@ class HyderabadGame {
 
     const distP = this.player ? dist(c.x, c.y, this.player.x, this.player.y) : 9999;
     sound.playShot(w.id, Math.max(0, 1 - distP / 1200));
+    if (this.net.role === 'host') {
+      this.net.broadcastEvent({ k: 'shot', wid: w.id, x: Math.round(c.x), y: Math.round(c.y) });
+    }
 
     if (c.isPlayer) {
       if (this.screenShakeEnabled) this.shake = Math.min(8, this.shake + (w.id === 'shotgun' || w.id === 'sniper' ? 5 : 1.5));
@@ -999,6 +1309,9 @@ class HyderabadGame {
       this.world.removeObstacle(o);
       const distP = this.player ? dist(o.x, o.y, this.player.x, this.player.y) : 9999;
       sound.playCrateBreak(Math.max(0, 1 - distP / 950));
+      if (this.net.role === 'host') {
+        this.net.broadcastEvent({ k: 'crate', x: Math.round(o.x), y: Math.round(o.y), gold: !!o.isGold });
+      }
       if (attacker?.isPlayer) triggerHaptic('medium');
       for (let i = 0; i < 12; i++) {
         const a = Math.random() * Math.PI * 2;
@@ -1016,6 +1329,9 @@ class HyderabadGame {
   _explode(x, y, radius, maxDmg, attacker, weaponName) {
     const distP = this.player ? dist(x, y, this.player.x, this.player.y) : 9999;
     sound.playExplosion(Math.max(0, 1 - distP / 1500));
+    if (this.net.role === 'host') {
+      this.net.broadcastEvent({ k: 'exp', x: Math.round(x), y: Math.round(y) });
+    }
     if (distP < 650 && this.screenShakeEnabled) this.shake = Math.min(18, this.shake + 13);
     if (distP < 500) triggerHaptic('heavy');
 
@@ -1135,11 +1451,40 @@ class HyderabadGame {
         : `${killerName} killed ${victim.name} with ${weaponName}`;
       this._pushKillfeed(kfMsg, attacker?.isPlayer || victim.isPlayer);
 
+      const aliveList = this.combatants.filter(c => c.alive);
+      const aliveHumans = aliveList.filter(c => c.isHuman);
+
+      if (this.net.role === 'host' && victim.isHuman && !victim.isPlayer && victim.peerId) {
+        this.net.sendToGuest(victim.peerId, {
+          t: 'over',
+          victory: false,
+          rank: aliveList.length + 1,
+          kills: victim.kills,
+          damage: Math.round(victim.damageDealt),
+          time: this.matchTime,
+          winnerName: ''
+        });
+      }
+
       if (victim.isPlayer) {
-        this._endMatch(false);
-      } else {
-        const aliveList = this.combatants.filter(c => c.alive);
-        if (aliveList.length === 1 && aliveList[0].isPlayer) this._endMatch(true);
+        if (this.net.role === 'host' && aliveHumans.length > 0) {
+          // Keep hosting smoothly as Spectator so friends finish the match!
+          this.spectating = true;
+          this.els.spectateBanner?.classList.remove('hidden');
+        } else {
+          this._endMatch(false);
+        }
+      } else if (aliveList.length <= 1) {
+        const champ = aliveList[0];
+        if (this.net.role === 'host') {
+          this.net.broadcastOver({
+            victory: false,
+            winnerId: champ?.peerId || null,
+            winnerName: champ?.name || 'Survivor',
+            time: this.matchTime
+          });
+        }
+        this._endMatch(champ === this.player);
       }
       this._syncHUD();
     } else if (victim.isPlayer) {
@@ -1385,7 +1730,7 @@ class HyderabadGame {
     const sightRange = isExplore ? 340 : 520;
 
     for (const bot of this.combatants) {
-      if (bot.isPlayer || !bot.alive) continue;
+      if (bot.isHuman || !bot.alive) continue;
       this._updateCombatantActions(bot, dt);
       if (bot.aiBurstPause > 0) bot.aiBurstPause = Math.max(0, bot.aiBurstPause - dt);
       if (bot.aiAcquireTimer > 0) bot.aiAcquireTimer = Math.max(0, bot.aiAcquireTimer - dt);
@@ -1662,7 +2007,9 @@ class HyderabadGame {
   _syncHUD() {
     if (!this.player) return;
     const p = this.player;
-    this.els.aliveCount.textContent = String(this.combatants.filter(c => c.alive).length);
+    this.els.aliveCount.textContent = String(
+      this.net.role === 'guest' ? this.guestAliveCount : this.combatants.filter(c => c.alive).length
+    );
     this.els.killCount.textContent = String(p.kills);
     this.els.hpBar.style.width = `${clamp(p.hp, 0, 100)}%`;
     this.els.hpText.textContent = `${Math.ceil(p.hp)} / 100`;
@@ -1771,9 +2118,10 @@ class HyderabadGame {
 
     const targetZoom = (SCOPES[this.player?.activeScope || 1] || 1) * (w < 700 ? 0.78 : 1.0) * (this.player?.vehicle ? 0.84 : 1.0);
     this.cam.zoom = lerp(this.cam.zoom, targetZoom, 0.1);
-    if (this.player) {
-      this.cam.x = lerp(this.cam.x, this.player.x, 0.18);
-      this.cam.y = lerp(this.cam.y, this.player.y, 0.18);
+    const camTarget = (this.spectating && this.combatants.find(c => c.alive && c.isHuman)) || this.player;
+    if (camTarget) {
+      this.cam.x = lerp(this.cam.x, camTarget.x, 0.18);
+      this.cam.y = lerp(this.cam.y, camTarget.y, 0.18);
     }
 
     const shakeX = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
@@ -2119,7 +2467,20 @@ class HyderabadGame {
       ctx.restore();
     }
 
-    // Bot mini HP bar when wounded
+    // Real Friend Nameplate overhead (in Friend Rooms only — AI bots stay nameless!)
+    if (c.isHuman && !c.isPlayer) {
+      ctx.save();
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeText(c.name, c.x, c.y - c.radius - 13);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText(c.name, c.x, c.y - c.radius - 13);
+      ctx.restore();
+    }
+
+    // Bot/Friend mini HP bar when wounded
     if (!c.isPlayer && c.hp < c.maxHp) {
       ctx.fillStyle = 'rgba(0,0,0,0.65)';
       ctx.fillRect(c.x - 18, c.y - 31, 36, 5);
@@ -2206,6 +2567,371 @@ class HyderabadGame {
     }
   }
 
+  // ---- HOST: Simulate Remote Friends & Stream 20Hz AOI Snapshots ----
+  _updateRemoteHumans(dt) {
+    if (this.net.role !== 'host') return;
+    for (const c of this.combatants) {
+      if (!c.isHuman || c.isPlayer || !c.alive || !c.peerId) continue;
+      this._updateCombatantActions(c, dt);
+      const inp = this.remoteInputs.get(c.peerId) || { mx: 0, my: 0, ang: c.angle, fire: false, acts: [] };
+      let mx = clamp(inp.mx || 0, -1, 1);
+      let my = clamp(inp.my || 0, -1, 1);
+      const mLen = Math.hypot(mx, my);
+      if (mLen > 1) { mx /= mLen; my /= mLen; }
+
+      // Process queued one-shot actions from Guest
+      if (inp.acts && inp.acts.length) {
+        const acts = inp.acts.splice(0, inp.acts.length);
+        for (const a of acts) {
+          if (a.k === 'slot') this._switchWeapon(c, a.v);
+          else if (a.k === 'reload') this._startReload(c);
+          else if (a.k === 'interact') this._interact(c);
+          else if (a.k === 'consume') this._startConsume(c, a.v);
+          else if (a.k === 'cancel') this._cancelAction(c);
+          else if (a.k === 'scope' && c.scopesUnlocked.has(a.v)) c.activeScope = a.v;
+          else if (a.k === 'fireClick') this._tryFire(c, true);
+        }
+      }
+
+      if (c.vehicle) {
+        const v = c.vehicle;
+        if (mLen > 0.12) {
+          const desiredAng = Math.atan2(my, mx);
+          let diff = desiredAng - v.angle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          v.angle += clamp(diff, -5.5 * dt, 5.5 * dt);
+          const topSpd = this.world.isWater(v.x, v.y) ? 140 : this.world.isOnRoad(v.x, v.y) ? 430 : 300;
+          v.speed = lerp(v.speed, topSpd * Math.min(1, mLen), 4.5 * dt);
+        } else {
+          v.speed = lerp(v.speed, 0, 5.0 * dt);
+        }
+        this._moveEntityWithCollisions(v, Math.cos(v.angle) * v.speed * dt, Math.sin(v.angle) * v.speed * dt);
+        c.x = v.x; c.y = v.y; c.angle = v.angle;
+        if (v.speed > 170) {
+          for (const other of this.combatants) {
+            if (other === c || !other.alive || other.vehicle) continue;
+            if (dist(v.x, v.y, other.x, other.y) < v.radius + other.radius + 4) {
+              this._damageCombatant(other, 42, c, this.world.city.vehicleName || 'Auto-Rickshaw');
+              other.x += Math.cos(v.angle) * 32;
+              other.y += Math.sin(v.angle) * 32;
+              v.speed *= 0.6;
+            }
+          }
+        }
+      } else {
+        c.angle = inp.ang;
+        const w = this._activeWeapon(c);
+        const boostMul = c.boost >= 75 ? 1.20 : c.boost >= 50 ? 1.14 : 1.0;
+        const consumeMul = c.action?.type === 'consume' ? (CONSUMABLES[c.action.itemId]?.moveMul || 0.38) : 1.0;
+        const actionMul = c.action?.type === 'consume' ? consumeMul : c.fireSlowTimer > 0 ? 0.86 : 1.0;
+        const terrainMul = this.world.isWater(c.x, c.y) ? 0.62 : 1.0;
+        const spd = 232 * (w.moveMul || 1) * boostMul * actionMul * terrainMul;
+        this._moveEntityWithCollisions(c, mx * spd * dt, my * spd * dt);
+
+        if (inp.fire) this._tryFire(c, false);
+
+        for (let i = this.world.loots.length - 1; i >= 0; i--) {
+          if (dist(c.x, c.y, this.world.loots[i].x, this.world.loots[i].y) < 38) {
+            this._pickupLoot(c, i, false);
+          }
+        }
+      }
+    }
+  }
+
+  _sendHostSnapshots(dt) {
+    if (this.net.role !== 'host') return;
+    this.snapTimer -= dt;
+    if (this.snapTimer > 0) return;
+    this.snapTimer = 0.05; // 20 Hz
+
+    const aliveCount = this.combatants.filter(c => c.alive).length;
+    const kf = this.killfeed.slice(0, 4).map(k => ({ text: k.text, hi: k.highlight }));
+    const zonePack = {
+      x: Math.round(this.zone.x), y: Math.round(this.zone.y), r: Math.round(this.zone.radius),
+      nx: Math.round(this.zone.nextX), ny: Math.round(this.zone.nextY), nr: Math.round(this.zone.nextRadius),
+      st: this.zone.state, tm: Math.round(this.zone.timer)
+    };
+
+    for (const [peerId] of this.net.connections.entries()) {
+      const gc = this.combatants.find(c => c.peerId === peerId);
+      if (!gc) continue;
+      const gx = gc.x, gy = gc.y;
+      const AOI = 1400;
+
+      const chars = [];
+      for (const c of this.combatants) {
+        if (!c.alive || c.vehicle) continue;
+        if (c !== gc && !c.isHuman && dist(gx, gy, c.x, c.y) > AOI) continue;
+        const w = this._activeWeapon(c);
+        chars.push([
+          c.id, Math.round(c.x), Math.round(c.y), Number(c.angle.toFixed(2)),
+          Math.round(c.hp), c.color, w.id, c.vest, c.helmet, c.backpack,
+          c.isHuman ? 1 : 0, c.isHuman ? c.name : '', c.punchAnim > 0 ? c.punchHand : 0
+        ]);
+      }
+
+      // Send damaged or destroyed destructible obstacles in AOI
+      const obs = [];
+      for (const o of this.world.obstacles) {
+        if (!o.destructible) continue;
+        if (!o.dead && o.hp >= o.maxHp) continue;
+        if (dist(gx, gy, o.x, o.y) > AOI + 300) continue;
+        obs.push([o.id, o.dead ? 0 : Math.round(o.hp)]);
+      }
+
+      const loots = [];
+      for (const l of this.world.loots) {
+        if (dist(gx, gy, l.x, l.y) > 1150) continue;
+        loots.push([l.id, Math.round(l.x), Math.round(l.y), l.kind, l.weaponId || l.ammoType || l.itemId || '', l.level || l.scope || l.amount || 0]);
+      }
+
+      const vehs = [];
+      for (const v of this.world.vehicles) {
+        if (dist(gx, gy, v.x, v.y) > AOI) continue;
+        vehs.push([v.id, Math.round(v.x), Math.round(v.y), Number(v.angle.toFixed(2)), Math.round(v.hp), v.dead ? 1 : 0, v.driver ? v.driver.id : -1]);
+      }
+
+      const bullets = [];
+      for (const b of this.bullets) {
+        if (dist(gx, gy, b.x, b.y) > AOI) continue;
+        bullets.push([Math.round(b.prevX), Math.round(b.prevY), Math.round(b.x), Math.round(b.y), b.color]);
+      }
+
+      const grenades = [];
+      for (const g of this.grenades) {
+        if (dist(gx, gy, g.x, g.y) > AOI) continue;
+        grenades.push([Math.round(g.x), Math.round(g.y), Number(g.fuse.toFixed(2)), g.maxFuse]);
+      }
+
+      this.net.sendToGuest(peerId, {
+        t: 'snap',
+        a: aliveCount,
+        mp: Number(this.world.metroProgress.toFixed(4)),
+        md: this.world.metroDir,
+        z: zonePack,
+        kf,
+        me: {
+          id: gc.id, x: Math.round(gc.x), y: Math.round(gc.y), ang: Number(gc.angle.toFixed(2)),
+          hp: Math.round(gc.hp), boost: Math.round(gc.boost), alive: gc.alive,
+          kills: gc.kills, dmg: Math.round(gc.damageDealt),
+          vest: gc.vest, helmet: gc.helmet, backpack: gc.backpack,
+          slot: gc.activeSlot, slots: gc.slots, ammo: gc.ammo, items: gc.items,
+          scopes: Array.from(gc.scopesUnlocked), asc: gc.activeScope,
+          veh: gc.vehicle ? gc.vehicle.id : -1,
+          act: gc.action ? { type: gc.action.type, itemId: gc.action.itemId, timer: Number(gc.action.timer.toFixed(2)), duration: gc.action.duration } : null
+        },
+        chars, obs, loots, vehs, bullets, grenades
+      });
+    }
+  }
+
+  // ---- GUEST: Send Inputs & Apply Host Snapshots ----
+  _sendGuestInput(force = false) {
+    if (this.net.role !== 'guest' || this.state !== 'playing' || !this.player) return;
+    let mx = 0, my = 0;
+    if (this.keys.has('w') || this.keys.has('arrowup')) my -= 1;
+    if (this.keys.has('s') || this.keys.has('arrowdown')) my += 1;
+    if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
+    if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
+    if (this.touch.moveId !== null) { mx = this.touch.moveDx; my = this.touch.moveDy; }
+    const mLen = Math.hypot(mx, my);
+    if (mLen > 1) { mx /= mLen; my /= mLen; }
+
+    const aimMag = Math.hypot(this.touch.aimDx, this.touch.aimDy);
+    let ang = this.player.angle;
+    let fire = this.mouse.down || this.touch.fireBtnDown;
+    if (this.touch.aimActive && aimMag > 0.12) {
+      ang = Math.atan2(this.touch.aimDy, this.touch.aimDx);
+      if (aimMag > 0.55) fire = true;
+    } else if (IS_TOUCH_DEVICE && this.touch.moveId !== null && mLen > 0.18 && !this.touch.aimActive && !this.touch.fireBtnDown) {
+      ang = Math.atan2(my, mx);
+    } else if (!IS_TOUCH_DEVICE) {
+      ang = Math.atan2(this.mouse.worldY - this.player.y, this.mouse.worldX - this.player.x);
+    }
+    this.player.angle = ang;
+
+    const acts = this.pendingGuestActs.splice(0, this.pendingGuestActs.length);
+    this.net.sendInputToHost({
+      mx: Number(mx.toFixed(2)),
+      my: Number(my.toFixed(2)),
+      ang: Number(ang.toFixed(2)),
+      fire,
+      acts
+    });
+  }
+
+  _applyGuestSnapshot(s) {
+    if (this.net.role !== 'guest' || !this.player) return;
+    this.guestAliveCount = s.a;
+    this.world.metroProgress = s.mp;
+    this.world.metroDir = s.md;
+
+    // Zone
+    if (s.z) {
+      this.zone.x = s.z.x; this.zone.y = s.z.y; this.zone.radius = s.z.r;
+      this.zone.nextX = s.z.nx; this.zone.nextY = s.z.ny; this.zone.nextRadius = s.z.nr;
+      this.zone.state = s.z.st; this.zone.timer = s.z.tm;
+    }
+
+    // Sync local player state from authoritative Host
+    const m = s.me;
+    if (m) {
+      const p = this.player;
+      p.id = m.id;
+      p.x = lerp(p.x, m.x, 0.55);
+      p.y = lerp(p.y, m.y, 0.55);
+      p.hp = m.hp;
+      p.boost = m.boost;
+      p.alive = m.alive;
+      p.kills = m.kills;
+      p.damageDealt = m.dmg;
+      p.vest = m.vest;
+      p.helmet = m.helmet;
+      p.backpack = m.backpack;
+      p.activeSlot = m.slot;
+      p.slots = m.slots;
+      p.ammo = m.ammo;
+      p.items = m.items;
+      p.scopesUnlocked = new Set(m.scopes || [1]);
+      p.activeScope = m.asc || 1;
+      p.action = m.act;
+      p.vehicle = m.veh >= 0 ? (this.world.vehicles.find(v => v.id === m.veh) || { id: m.veh }) : null;
+    }
+
+    // Sync visible combatants (preserve smooth lerp for existing IDs)
+    const prevMap = new Map(this.combatants.map(c => [c.id, c]));
+    const nextCombatants = [];
+    for (const row of s.chars || []) {
+      const [id, x, y, ang, hp, color, wid, vest, helmet, backpack, isHuman, name, punch] = row;
+      if (id === this.player.id) {
+        nextCombatants.push(this.player);
+        continue;
+      }
+      const prev = prevMap.get(id);
+      const c = prev || this._createCombatant({ id, name: name || 'Rival', isPlayer: false, isHuman: !!isHuman, x, y, color });
+      c.x = prev ? lerp(prev.x, x, 0.5) : x;
+      c.y = prev ? lerp(prev.y, y, 0.5) : y;
+      c.angle = ang;
+      c.hp = hp;
+      c.alive = true;
+      c.color = color;
+      c.vest = vest;
+      c.helmet = helmet;
+      c.backpack = backpack;
+      c.isHuman = !!isHuman;
+      if (name) c.name = name;
+      c.slots[0] = wid !== 'fists' && wid !== 'frag' ? { id: wid, ammoInMag: 1 } : null;
+      c.activeSlot = wid === 'fists' ? 2 : wid === 'frag' ? 3 : 0;
+      c.punchAnim = punch ? 0.12 : 0;
+      if (punch) c.punchHand = punch;
+      nextCombatants.push(c);
+    }
+    if (!nextCombatants.includes(this.player) && this.player.alive) nextCombatants.push(this.player);
+    this.combatants = nextCombatants;
+
+    // Sync damaged / destroyed crates & trees
+    for (const [oid, hp] of s.obs || []) {
+      const o = this.obsById.get(oid);
+      if (!o) continue;
+      if (hp <= 0 && !o.dead) this.world.removeObstacle(o);
+      else if (hp > 0) o.hp = hp;
+    }
+
+    // Sync ground loots
+    this.world.loots = (s.loots || []).map(([id, x, y, kind, key, val]) => ({
+      id, x, y, kind,
+      weaponId: kind === 'weapon' ? key : undefined,
+      ammoType: kind === 'ammo' ? key : undefined,
+      itemId: kind === 'consumable' ? key : undefined,
+      level: (kind === 'vest' || kind === 'helmet' || kind === 'backpack') ? val : undefined,
+      scope: kind === 'scope' ? val : undefined,
+      amount: val
+    }));
+
+    // Sync vehicles
+    for (const [vid, vx, vy, vang, vhp, vdead, drvId] of s.vehs || []) {
+      const v = this.world.vehicles.find(x => x.id === vid);
+      if (v) {
+        v.x = lerp(v.x, vx, 0.55);
+        v.y = lerp(v.y, vy, 0.55);
+        v.angle = vang;
+        v.hp = vhp;
+        v.dead = !!vdead;
+        v.driver = drvId >= 0 ? { id: drvId } : null;
+      }
+    }
+
+    // Sync bullets & grenades
+    this.bullets = (s.bullets || []).map(([px, py, x, y, color]) => ({ prevX: px, prevY: py, x, y, color }));
+    this.grenades = (s.grenades || []).map(([x, y, fuse, maxFuse]) => ({ x, y, fuse, maxFuse }));
+
+    // Sync killfeed
+    if (s.kf) {
+      this.killfeed = s.kf.map(k => ({ text: k.text, highlight: k.hi, timer: 5 }));
+      this._renderKillfeed();
+    }
+
+    // POI Discovery on Guest
+    let insidePoi = null;
+    for (const poi of this.world.pois) {
+      if (dist(this.player.x, this.player.y, poi.x, poi.y) < poi.radius) { insidePoi = poi; break; }
+    }
+    if (insidePoi && insidePoi.id !== this.currentPoi) {
+      this.currentPoi = insidePoi.id;
+      const isNew = !this.discoveredPois.has(insidePoi.id);
+      this.discoveredPois.add(insidePoi.id);
+      this.poiBannerTitle = (isNew ? 'DISCOVERED: ' : '') + insidePoi.name.toUpperCase();
+      this.poiBannerSub = insidePoi.sub;
+      this.poiBannerTimer = 3.2;
+      this.els.poiName.textContent = insidePoi.name;
+    }
+
+    this._syncHUD();
+  }
+
+  _handleGuestEvent(ev) {
+    if (!this.player) return;
+    const d = ev.x !== undefined ? dist(this.player.x, this.player.y, ev.x, ev.y) : 0;
+    if (ev.k === 'shot') {
+      sound.playShot(ev.wid, Math.max(0, 1 - d / 1200));
+    } else if (ev.k === 'crate') {
+      sound.playCrateBreak(Math.max(0, 1 - d / 950));
+      for (let i = 0; i < 10; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.particles.push({ x: ev.x, y: ev.y, vx: Math.cos(a) * 120, vy: Math.sin(a) * 120, life: 0.4, maxLife: 0.4, size: 5.5, color: ev.gold ? '#fde047' : '#92400e' });
+      }
+    } else if (ev.k === 'exp') {
+      sound.playExplosion(Math.max(0, 1 - d / 1500));
+      if (d < 650 && this.screenShakeEnabled) this.shake = Math.min(18, this.shake + 12);
+      for (let i = 0; i < 22; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.particles.push({ x: ev.x, y: ev.y, vx: Math.cos(a) * 200, vy: Math.sin(a) * 200, life: 0.6, maxLife: 0.6, size: 9, color: i % 2 ? '#f97316' : '#fef08a' });
+      }
+    }
+  }
+
+  _handleGuestMatchOver(msg) {
+    const won = msg.winnerId === this.net.myId;
+    this.state = 'gameover';
+    this.fullMapOpen = false;
+    this.els.fullmap.classList.add('hidden');
+    this.els.gameover.classList.remove('hidden');
+    const cityName = this.world.city.name;
+    this.els.goTitle.textContent = won ? `WINNER WINNER IN ${cityName.toUpperCase()}!` : `MATCH OVER IN ${cityName.toUpperCase()}`;
+    this.els.goTitle.className = won ? 'go-title victory' : 'go-title defeat';
+    this.els.goSub.textContent = won
+      ? `You conquered ${cityName}!`
+      : msg.winnerName ? `Winner: ${msg.winnerName}` : `Rank #${msg.rank || 2} of ${TOTAL_COMBATANTS}`;
+    this.els.goRank.textContent = won ? '#1' : `#${msg.rank || 2}`;
+    this.els.goKills.textContent = String(msg.kills ?? this.player?.kills ?? 0);
+    this.els.goDamage.textContent = String(msg.damage ?? Math.round(this.player?.damageDealt || 0));
+    this.els.goPois.textContent = `${this.discoveredPois.size} / ${this.world.pois.length}`;
+    const t = msg.time || this.matchTime;
+    this.els.goTime.textContent = `${Math.floor(t / 60)}m ${String(Math.floor(t % 60)).padStart(2, '0')}s`;
+  }
+
   _loop(now) {
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
@@ -2224,16 +2950,30 @@ class HyderabadGame {
 
     if (this.state === 'playing') {
       this.matchTime += dt;
-      this.world.updateMetro(dt);
-      this._updateZone(dt);
-      this._updatePlayer(dt);
-      this._updateBots(dt);
-      this._updateGrenades(dt);
-      this._updateBullets(dt);
-      this._updateEffects(dt);
-      this._updateLiveHUDText();
-      this._renderWorld();
-      this._renderMaps();
+      if (this.net.role === 'guest') {
+        this.inputSendTimer -= dt;
+        if (this.inputSendTimer <= 0) {
+          this.inputSendTimer = 0.033; // 30 Hz
+          this._sendGuestInput(false);
+        }
+        this._updateEffects(dt);
+        this._updateLiveHUDText();
+        this._renderWorld();
+        this._renderMaps();
+      } else {
+        this.world.updateMetro(dt);
+        this._updateZone(dt);
+        this._updatePlayer(dt);
+        this._updateRemoteHumans(dt);
+        this._updateBots(dt);
+        this._updateGrenades(dt);
+        this._updateBullets(dt);
+        this._updateEffects(dt);
+        this._sendHostSnapshots(dt);
+        this._updateLiveHUDText();
+        this._renderWorld();
+        this._renderMaps();
+      }
     } else if (this.state === 'lobby') {
       this.world.updateMetro(dt);
       this.cam.x = 4020 + Math.cos(now * 0.00018) * 650;
