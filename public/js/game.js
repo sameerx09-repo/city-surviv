@@ -13,6 +13,15 @@ import { getSprites } from './sprites.js';
 import { sound } from './audio.js';
 import { RoomNet, MAX_ROOM_PLAYERS, makePlayerTag } from './net.js';
 
+function pickRandomName() {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let out = '';
+  for (let i = 0; i < 5; i++) {
+    out += letters[Math.floor(Math.random() * letters.length)];
+  }
+  return out;
+}
+
 function clamp(v, min, max) { return v < min ? min : v > max ? max : v; }
 function lerp(a, b, t) { return a + (b - a) * t; }
 function dist(ax, ay, bx, by) { return Math.hypot(bx - ax, by - ay); }
@@ -105,6 +114,11 @@ class HyderabadGame {
     this.guestAliveCount = TOTAL_COMBATANTS;
     this.roomMode = 'squad'; // 'squad' (Friends Team vs Bots) | 'ffa' (Free-For-All)
     this.squadMates = []; // Guest-side list of alive teammates [[id, x, y, tag, color, hp]]
+    this.allFriends = []; // Guest-side list of all alive friends for Ping radar
+    this.friendPingTimer = 0; // Active Ping highlight timer (seconds)
+    this.wasMultiplayerMatch = false;
+    this.inviteMode = false;
+    this.inviteCode = null;
     this.spectating = false;
     this.spectateTargetId = null;
     this.guestSpecInfo = null;
@@ -163,6 +177,7 @@ class HyderabadGame {
 
     this._bindUI();
     this._bindInputs();
+    this._assignRandomPlayerName();
     this._selectCity('hyderabad', false);
     this._checkUrlInvite();
     this._pollCityStats();
@@ -170,11 +185,23 @@ class HyderabadGame {
     requestAnimationFrame((t) => this._loop(t));
   }
 
+  _assignRandomPlayerName() {
+    const rnd = pickRandomName();
+    if (this.els?.playerName) this.els.playerName.value = rnd;
+    if (this.els?.inviteNameInput) this.els.inviteNameInput.value = rnd;
+  }
+
   _setRoomStatus(msg, isErr = false) {
-    if (!this.els?.roomStatus) return;
-    this.els.roomStatus.textContent = msg || '';
-    this.els.roomStatus.classList.toggle('hidden', !msg);
-    this.els.roomStatus.classList.toggle('err', !!isErr);
+    if (this.els?.roomStatus) {
+      this.els.roomStatus.textContent = msg || '';
+      this.els.roomStatus.classList.toggle('hidden', !msg);
+      this.els.roomStatus.classList.toggle('err', !!isErr);
+    }
+    if (this.els?.inviteStatusMsg) {
+      this.els.inviteStatusMsg.textContent = msg || '';
+      this.els.inviteStatusMsg.classList.toggle('hidden', !msg);
+      this.els.inviteStatusMsg.classList.toggle('err', !!isErr);
+    }
   }
 
   _isSquadMode() {
@@ -192,8 +219,13 @@ class HyderabadGame {
     if (this.els.roomCodeInput) this.els.roomCodeInput.value = '';
 
     this.state = 'lobby';
+    this.inviteMode = false;
+    this.inviteCode = null;
+    this.wasMultiplayerMatch = false;
+    this.friendPingTimer = 0;
     this.roomMode = this.els.roomModeSelect?.value || 'squad';
     this.squadMates = [];
+    this.allFriends = [];
     this.spectating = false;
     this.spectateTargetId = null;
     this.guestSpecInfo = null;
@@ -215,6 +247,9 @@ class HyderabadGame {
     this._renderKillfeed();
     this.player = null;
 
+    this.els.hud?.classList.remove('hud-spectating');
+    this.els.pingBtn?.classList.add('hidden');
+    this.els.pingBtn?.classList.remove('active');
     this.els.spectateBanner?.classList.add('hidden');
     this.els.touchLayer?.classList.add('hidden');
     this.els.fullmap?.classList.add('hidden');
@@ -260,14 +295,70 @@ class HyderabadGame {
       if (city && CITIES[city]) this._selectCity(city, true);
       if (room) {
         const clean = room.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-        if (this.els.roomCodeInput) this.els.roomCodeInput.value = clean;
-        this._setRoomStatus(`Invite link for Room ${clean} — type your nickname & tap Join!`, false);
+        if (clean) {
+          this.inviteMode = true;
+          this.inviteCode = clean;
+          if (this.els.roomCodeInput) this.els.roomCodeInput.value = clean;
+          this._syncRoomUI();
+          setTimeout(() => {
+            this.els.inviteNameInput?.focus();
+            this.els.inviteNameInput?.select();
+          }, 80);
+        }
       }
     } catch (_) {}
   }
 
   _syncRoomUI() {
     const inRoom = this.net.role === 'host' || this.net.role === 'guest';
+    const showInviteCard = this.inviteMode && this.net.role !== 'host';
+
+    this.els.lobbyHomeCard?.classList.toggle('hidden', showInviteCard);
+    this.els.inviteJoinCard?.classList.toggle('hidden', !showInviteCard);
+
+    if (showInviteCard) {
+      const code = this.net.roomCode || this.inviteCode || '-----';
+      const cap = this.net.maxPlayers || MAX_ROOM_PLAYERS;
+      const count = this.net.roster.length;
+      const ready = count >= cap;
+      const connected = this.net.role === 'guest' && count > 0;
+      const isSquad = (this.net.roomMode || this.roomMode || 'squad') === 'squad';
+
+      if (this.els.inviteCityBadge) {
+        this.els.inviteCityBadge.textContent = `FRIEND ROOM INVITE · ${this.world.city.name.toUpperCase()}`;
+      }
+      if (this.els.inviteRoomTitle) {
+        this.els.inviteRoomTitle.textContent = `ROOM: ${code}`;
+      }
+      if (this.els.inviteJoinBtn) {
+        this.els.inviteJoinBtn.textContent = `JOIN ROOM ${code}`;
+        this.els.inviteJoinBtn.disabled = this.net.role === 'guest' && !connected;
+      }
+      this.els.inviteFormStep?.classList.toggle('hidden', connected);
+      this.els.inviteWaitingStep?.classList.toggle('hidden', !connected);
+
+      if (connected) {
+        if (this.els.inviteModePill) {
+          this.els.inviteModePill.textContent = isSquad ? 'SQUAD CO-OP' : 'FREE-FOR-ALL';
+          this.els.inviteModePill.classList.toggle('ffa', !isSquad);
+        }
+        if (this.els.inviteCountBadge) {
+          this.els.inviteCountBadge.textContent = `${count} / ${cap}`;
+        }
+        if (this.els.inviteRoster) {
+          this.els.inviteRoster.innerHTML = this.net.roster
+            .map(r => `<span class="roster-chip ${r.isHost ? 'host' : ''}"><span class="roster-tag">[${r.tag || makePlayerTag(r.name)}]</span>${r.isHost ? '★ ' : ''}${r.name}</span>`)
+            .join('');
+        }
+        if (this.els.inviteWaitBanner) {
+          this.els.inviteWaitBanner.textContent = ready
+            ? `ALL ${cap} JOINED · WAITING FOR HOST TO START...`
+            : `WAITING FOR MEMBERS (${count}/${cap})...`;
+        }
+      }
+      return;
+    }
+
     this.els.roomIdle.classList.toggle('hidden', inRoom);
     this.els.roomActive.classList.toggle('hidden', !inRoom);
     this.els.roomCount.classList.toggle('hidden', !inRoom);
@@ -478,24 +569,75 @@ class HyderabadGame {
       roomModePill: document.getElementById('room-mode-pill'),
       roomRoster: document.getElementById('room-roster'),
       roomStatus: document.getElementById('room-status-msg'),
+      lobbyHomeCard: document.getElementById('lobby-home-card'),
+      inviteJoinCard: document.getElementById('invite-join-card'),
+      inviteCityBadge: document.getElementById('invite-city-badge'),
+      inviteRoomTitle: document.getElementById('invite-room-title'),
+      inviteFormStep: document.getElementById('invite-form-step'),
+      inviteWaitingStep: document.getElementById('invite-waiting-step'),
+      inviteNameInput: document.getElementById('invite-name-input'),
+      inviteJoinBtn: document.getElementById('btn-invite-join'),
+      inviteModePill: document.getElementById('invite-mode-pill'),
+      inviteCountBadge: document.getElementById('invite-count-badge'),
+      inviteRoster: document.getElementById('invite-roster'),
+      inviteWaitBanner: document.getElementById('invite-wait-banner'),
+      inviteStatusMsg: document.getElementById('invite-status-msg'),
       spectateBanner: document.getElementById('spectate-banner'),
       spectateText: document.getElementById('spectate-text'),
       specNextBtn: document.getElementById('btn-spec-next'),
       specHomeBtn: document.getElementById('btn-spec-home'),
-      homeBtn: document.getElementById('btn-home')
+      homeBtn: document.getElementById('btn-home'),
+      pingBtn: document.getElementById('btn-ping')
     };
 
     if (IS_TOUCH_DEVICE) this.els.resBtn.textContent = 'Res: Eco';
 
+    // Random name reroll buttons + sync between Home & Invite name inputs
+    document.getElementById('btn-rand-name')?.addEventListener('click', () => this._assignRandomPlayerName());
+    document.getElementById('btn-invite-rand-name')?.addEventListener('click', () => this._assignRandomPlayerName());
+    this.els.inviteNameInput?.addEventListener('input', () => {
+      if (this.els.playerName) this.els.playerName.value = this.els.inviteNameInput.value;
+    });
+    this.els.playerName?.addEventListener('input', () => {
+      if (this.els.inviteNameInput) this.els.inviteNameInput.value = this.els.playerName.value;
+    });
+
+    // Dedicated Invite Join screen handlers (?room=XXXX)
+    const doInviteJoin = () => {
+      sound.unlock();
+      const name = (this.els.inviteNameInput?.value || '').trim() || pickRandomName();
+      if (this.els.inviteNameInput) this.els.inviteNameInput.value = name;
+      if (this.els.playerName) this.els.playerName.value = name;
+      try {
+        this.net.joinRoom(this.inviteCode, name, this.selectedDrop);
+        this._syncRoomUI();
+      } catch (err) {
+        this._setRoomStatus(err.message, true);
+      }
+    };
+    this.els.inviteJoinBtn?.addEventListener('click', doInviteJoin);
+    this.els.inviteNameInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') doInviteJoin();
+    });
+    document.getElementById('btn-invite-home')?.addEventListener('click', () => {
+      this.exitToHome();
+    });
+
     // Friend Room buttons (zero-signup!)
     document.getElementById('btn-create-room').addEventListener('click', () => {
       sound.unlock();
-      const name = (this.els.playerName.value || '').trim() || 'Host';
+      const name = (this.els.playerName.value || '').trim() || pickRandomName();
+      if (this.els.playerName) this.els.playerName.value = name;
       const targetMembers = Number(this.els.roomSizeSelect?.value || 3);
       const roomMode = this.els.roomModeSelect?.value || 'squad';
       this.roomMode = roomMode;
       try { this.net.createRoom(name, this.selectedCityId, this.selectedDrop, targetMembers, roomMode); }
       catch (err) { this._setRoomStatus(err.message, true); }
+    });
+    this.els.pingBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sound.unlock();
+      this._triggerFriendPing();
     });
     this.els.specNextBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -512,7 +654,8 @@ class HyderabadGame {
     document.getElementById('btn-join-room').addEventListener('click', () => {
       sound.unlock();
       const code = this.els.roomCodeInput.value;
-      const name = (this.els.playerName.value || '').trim() || 'Friend';
+      const name = (this.els.playerName.value || '').trim() || pickRandomName();
+      if (this.els.playerName) this.els.playerName.value = name;
       try { this.net.joinRoom(code, name, this.selectedDrop); }
       catch (err) { this._setRoomStatus(err.message, true); }
     });
@@ -582,12 +725,9 @@ class HyderabadGame {
       this.startMatch();
     });
     this.els.playAgainBtn.addEventListener('click', () => {
-      if (this.net.role === 'guest' || (this.net.role === 'host' && this.net.roster.length < this.net.maxPlayers)) {
-        this.els.gameover.classList.add('hidden');
-        this.els.hud.classList.add('hidden');
-        this.els.lobby.classList.remove('hidden');
-        this.state = 'lobby';
-        this._syncRoomUI();
+      // Never allow "Play Again" in multiplayer!
+      if (this.wasMultiplayerMatch || this.net.role !== 'solo') {
+        this.exitToHome();
         return;
       }
       sound.unlock();
@@ -715,6 +855,7 @@ class HyderabadGame {
       else if (k === '8' || k === '0') this._startConsume(this.player, 'biryani');
       else if (k === 'x') this._cancelAction(this.player);
       else if (k === 'q') this._cycleScope(this.player);
+      else if (k === 'p') this._triggerFriendPing();
       else if (k === 'm' || k === 'g' || k === 'tab') {
         e.preventDefault();
         this._toggleFullMap();
@@ -945,6 +1086,9 @@ class HyderabadGame {
     this.remoteInputs.clear();
     this.guestSpectateMap.clear();
     this.squadMates = [];
+    this.allFriends = [];
+    this.friendPingTimer = 0;
+    this.wasMultiplayerMatch = (this.net.role === 'host' || this.net.role === 'guest');
     if (this.net.role === 'host') this.roomMode = this.net.roomMode || 'squad';
     this.discoveredPois.clear();
     this.currentPoi = null;
@@ -954,6 +1098,9 @@ class HyderabadGame {
     this.spectateTargetId = null;
     this.guestSpecInfo = null;
     this.shake = 0;
+    this.els.hud?.classList.remove('hud-spectating');
+    this.els.pingBtn?.classList.toggle('hidden', !this.wasMultiplayerMatch);
+    this.els.pingBtn?.classList.remove('active');
     this.els.spectateBanner?.classList.add('hidden');
 
     // Random city final-circle POI each match
@@ -1065,7 +1212,10 @@ class HyderabadGame {
     this.selectedCityId = msg.cityId || this.selectedCityId;
     this.gameMode = msg.gameMode || 'surviv';
     this.roomMode = msg.roomMode || this.net.roomMode || 'squad';
+    this.wasMultiplayerMatch = true;
     this.squadMates = [];
+    this.allFriends = [];
+    this.friendPingTimer = 0;
     this.world = new CityWorld(this.selectedCityId, msg.seed || 500001);
     this.world.lowResTerrain = this.lowRes;
     this._indexWorldObstacles();
@@ -1087,6 +1237,9 @@ class HyderabadGame {
     this.spectateTargetId = null;
     this.guestSpecInfo = null;
     this.guestAliveCount = TOTAL_COMBATANTS;
+    this.els.hud?.classList.remove('hud-spectating');
+    this.els.pingBtn?.classList.remove('hidden');
+    this.els.pingBtn?.classList.remove('active');
     this.els.spectateBanner?.classList.add('hidden');
 
     const myCid = msg.idMap ? msg.idMap[this.net.myId] : 1;
@@ -1633,6 +1786,7 @@ class HyderabadGame {
             this.spectating = true;
             const preferred = (attacker && attacker.isHuman && attacker.alive) ? attacker : aliveHumans[0];
             this.spectateTargetId = preferred ? preferred.id : null;
+            this.els.hud?.classList.add('hud-spectating');
             if (IS_TOUCH_DEVICE) this.els.touchLayer?.classList.add('hidden');
             this._updateSpectateBanner();
           } else if (victim.isHuman && victim.peerId) {
@@ -1680,13 +1834,19 @@ class HyderabadGame {
   }
 
   _endMatch(victory, squadVictory = false) {
+    const isMultiplayer = this.wasMultiplayerMatch || this.net.role !== 'solo';
     this.state = 'gameover';
     this.spectating = false;
     this.spectateTargetId = null;
+    this.friendPingTimer = 0;
+    this.els.hud?.classList.remove('hud-spectating');
+    this.els.pingBtn?.classList.add('hidden');
     this.els.spectateBanner?.classList.add('hidden');
     this.fullMapOpen = false;
     this.els.fullmap.classList.add('hidden');
     this.els.gameover.classList.remove('hidden');
+    // Never show "Play Again" in multiplayer!
+    this.els.playAgainBtn?.classList.toggle('hidden', isMultiplayer);
 
     const aliveRemaining = this.combatants.filter(c => c.alive).length;
     const rank = victory ? 1 : (this.player.finalRank || aliveRemaining + 1);
@@ -2184,7 +2344,34 @@ class HyderabadGame {
     for (const v of this.world.vehicles) {
       if (v.hitFlash > 0) v.hitFlash = Math.max(0, v.hitFlash - dt);
     }
+    if (this.friendPingTimer > 0) {
+      this.friendPingTimer = Math.max(0, this.friendPingTimer - dt);
+      if (this.friendPingTimer <= 0) this.els.pingBtn?.classList.remove('active');
+    }
     this.shake = Math.max(0, this.shake - 26 * dt);
+  }
+
+  _triggerFriendPing() {
+    if (!this.wasMultiplayerMatch && this.net.role === 'solo') return;
+    if (this.state !== 'playing') return;
+    this.friendPingTimer = 5.0;
+    this.els.pingBtn?.classList.add('active');
+    sound.playPing();
+    if (this.net.role === 'host') {
+      this.net.broadcastEvent({ k: 'ping', from: this.player?.tag || '' });
+    } else if (this.net.role === 'guest') {
+      this._queueGuestAct({ k: 'ping' });
+    }
+  }
+
+  _getAliveFriendsList() {
+    if (!this.wasMultiplayerMatch && this.net.role === 'solo') return [];
+    if (this.net.role === 'host') {
+      return this.combatants
+        .filter(c => c.alive && c.isHuman)
+        .map(c => [c.id, c.x, c.y, c.tag || makePlayerTag(c.name), c.color, Math.round(c.hp)]);
+    }
+    return this.allFriends || [];
   }
 
   _syncHUD() {
@@ -2487,7 +2674,96 @@ class HyderabadGame {
     ctx.stroke();
     ctx.restore();
 
+    // 9. World-Space Pulsing Radar Rings Around Alive Friends When Ping Is Active!
+    const pingFriends = (this.friendPingTimer > 0 && this.state === 'playing') ? this._getAliveFriendsList() : [];
+    const myViewId = camTarget?.id;
+    if (pingFriends.length) {
+      const tPulse = (performance.now() * 0.0022) % 1;
+      const tPulse2 = (tPulse + 0.5) % 1;
+      ctx.save();
+      for (const [fid, fx, fy, ftag] of pingFriends) {
+        if (fid === myViewId) continue;
+        [tPulse, tPulse2].forEach(p => {
+          ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - p) * 0.9})`;
+          ctx.lineWidth = 3.5 / this.cam.zoom;
+          ctx.beginPath();
+          ctx.arc(fx, fy, 24 + p * 85, 0, Math.PI * 2);
+          ctx.stroke();
+        });
+        const distMeters = Math.round(dist(this.cam.x, this.cam.y, fx, fy) / 10);
+        ctx.font = '900 11px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.lineWidth = 3.2;
+        ctx.strokeText(`${ftag} · ${distMeters}m`, fx, fy + 34);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillText(`${ftag} · ${distMeters}m`, fx, fy + 34);
+      }
+      ctx.restore();
+    }
+
     ctx.restore();
+
+    // Screen-Space Off-Screen Directional Edge Arrows When Ping Is Active!
+    if (pingFriends.length) {
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const pad = 54;
+      for (const [fid, fx, fy, ftag] of pingFriends) {
+        if (fid === myViewId) continue;
+        const sx = (fx - this.cam.x) * this.cam.zoom + w / 2;
+        const sy = (fy - this.cam.y) * this.cam.zoom + h / 2;
+        if (sx >= 32 && sx <= w - 32 && sy >= 32 && sy <= h - 32) continue;
+
+        const ang = Math.atan2(sy - h / 2, sx - w / 2);
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        const maxX = w / 2 - pad;
+        const maxY = h / 2 - pad;
+        const scale = Math.min(
+          Math.abs(cosA) > 0.001 ? maxX / Math.abs(cosA) : 9999,
+          Math.abs(sinA) > 0.001 ? maxY / Math.abs(sinA) : 9999
+        );
+        const ex = w / 2 + cosA * scale;
+        const ey = h / 2 + sinA * scale;
+        const distMeters = Math.round(dist(this.cam.x, this.cam.y, fx, fy) / 10);
+
+        // Directional triangle arrow
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(14, 0);
+        ctx.lineTo(-6, -8);
+        ctx.lineTo(-6, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        // Compact distance + 3-char tag pill beside arrow
+        const lbl = `${ftag} ${distMeters}m`;
+        ctx.font = '900 11px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const bw = ctx.measureText(lbl).width + 14;
+        const lx = clamp(ex - cosA * 34, bw / 2 + 8, w - bw / 2 - 8);
+        const ly = clamp(ey - sinA * 26, 20, h - 20);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(lx - bw / 2, ly - 10, bw, 20, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(lbl, lx, ly + 0.5);
+      }
+      ctx.restore();
+    }
 
     if (IS_TOUCH_DEVICE && this.state === 'playing') {
       ctx.save();
@@ -2716,9 +2992,8 @@ class HyderabadGame {
       return this.player;
     }
     const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
-    const squadMatesPack = this._isSquadMode()
-      ? aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)])
-      : [];
+    const friendsPack = aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)]);
+    const squadMatesPack = this._isSquadMode() ? friendsPack : [];
     if (!aliveHumans.length) return this.player;
     let target = aliveHumans.find(c => c.id === this.spectateTargetId);
     if (!target) {
@@ -2735,9 +3010,8 @@ class HyderabadGame {
       return;
     }
     const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
-    const squadMatesPack = this._isSquadMode()
-      ? aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)])
-      : [];
+    const friendsPack = aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)]);
+    const squadMatesPack = this._isSquadMode() ? friendsPack : [];
     if (aliveHumans.length < 2) return;
     const curIdx = aliveHumans.findIndex(c => c.id === this.spectateTargetId);
     const next = aliveHumans[(curIdx + 1) % aliveHumans.length];
@@ -2765,7 +3039,7 @@ class HyderabadGame {
     }
     if (this.els.spectateText) {
       const suffix = this.net.role === 'host' ? ' · HOSTING' : '';
-      this.els.spectateText.textContent = `SPECTATING [${tag}] · ${hp} HP${suffix}`;
+      this.els.spectateText.textContent = `ELIMINATED · SPECTATING [${tag}] · ${hp} HP${suffix}`;
     }
   }
 
@@ -2813,12 +3087,10 @@ class HyderabadGame {
       mctx.beginPath(); mctx.moveTo(pm.x, pm.y); mctx.lineTo(em.x, em.y); mctx.stroke();
     }
 
-    // Squad Co-op: show live teammate dots + 3-char tags on Minimap!
-    const matesList = this._isSquadMode()
-      ? (this.net.role === 'host'
-          ? this.combatants.filter(c => c.alive && c.isHuman).map(c => [c.id, c.x, c.y, c.tag || makePlayerTag(c.name), c.color])
-          : this.squadMates)
-      : [];
+    // Squad Co-op OR Active Friend Ping: show live friend dots + 3-char tags on Minimap!
+    const showFriendsOnMap = this._isSquadMode() || this.friendPingTimer > 0;
+    const matesList = showFriendsOnMap ? this._getAliveFriendsList() : [];
+    const pingPulse = this.friendPingTimer > 0 ? ((performance.now() * 0.003) % 1) : 0;
     if (matesList.length) {
       mctx.font = '900 8.5px ui-monospace, monospace';
       mctx.textAlign = 'center';
@@ -2826,11 +3098,16 @@ class HyderabadGame {
         if (mid === viewPos.id) continue;
         const mm = toMini(mx, my);
         if (mm.x < 4 || mm.x > ms - 4 || mm.y < 4 || mm.y > ms - 4) continue;
-        mctx.fillStyle = '#4ade80'; mctx.strokeStyle = '#0f172a'; mctx.lineWidth = 1.8;
+        if (this.friendPingTimer > 0) {
+          mctx.strokeStyle = `rgba(56, 189, 248, ${(1 - pingPulse) * 0.95})`;
+          mctx.lineWidth = 1.8;
+          mctx.beginPath(); mctx.arc(mm.x, mm.y, 4 + pingPulse * 14, 0, Math.PI * 2); mctx.stroke();
+        }
+        mctx.fillStyle = this._isSquadMode() ? '#4ade80' : '#38bdf8'; mctx.strokeStyle = '#0f172a'; mctx.lineWidth = 1.8;
         mctx.beginPath(); mctx.arc(mm.x, mm.y, 4, 0, Math.PI * 2); mctx.fill(); mctx.stroke();
         mctx.strokeStyle = 'rgba(15, 23, 42, 0.9)'; mctx.lineWidth = 2.5;
         mctx.strokeText(mtag, mm.x, mm.y - 6.5);
-        mctx.fillStyle = '#bbf7d0';
+        mctx.fillStyle = this._isSquadMode() ? '#bbf7d0' : '#bae6fd';
         mctx.fillText(mtag, mm.x, mm.y - 6.5);
       }
     }
@@ -2928,6 +3205,12 @@ class HyderabadGame {
           else if (a.k === 'cancel') this._cancelAction(c);
           else if (a.k === 'scope' && c.scopesUnlocked.has(a.v)) c.activeScope = a.v;
           else if (a.k === 'fireClick') this._tryFire(c, true);
+          else if (a.k === 'ping') {
+            this.friendPingTimer = 5.0;
+            this.els.pingBtn?.classList.add('active');
+            sound.playPing();
+            this.net.broadcastEvent({ k: 'ping', from: c.tag || '' });
+          }
         }
       }
 
@@ -2993,9 +3276,8 @@ class HyderabadGame {
     };
 
     const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
-    const squadMatesPack = this._isSquadMode()
-      ? aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)])
-      : [];
+    const friendsPack = aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)]);
+    const squadMatesPack = this._isSquadMode() ? friendsPack : [];
 
     for (const [peerId] of this.net.connections.entries()) {
       const gc = this.combatants.find(c => c.peerId === peerId);
@@ -3086,6 +3368,7 @@ class HyderabadGame {
           } : null
         },
         mates: squadMatesPack,
+        friends: friendsPack,
         chars, obs, loots, vehs, bullets, grenades
       });
     }
@@ -3130,6 +3413,7 @@ class HyderabadGame {
     if (this.net.role !== 'guest' || !this.player) return;
     this.guestAliveCount = s.a;
     this.squadMates = s.mates || [];
+    this.allFriends = s.friends || s.mates || [];
     this.world.metroProgress = s.mp;
     this.world.metroDir = s.md;
 
@@ -3170,12 +3454,14 @@ class HyderabadGame {
         this.spectating = true;
         this.spectateTargetId = m.spec.id;
         this.guestSpecInfo = m.spec;
+        this.els.hud?.classList.add('hud-spectating');
         if (IS_TOUCH_DEVICE) this.els.touchLayer?.classList.add('hidden');
         this._updateSpectateBanner();
       } else if (p.alive && this.spectating) {
         this.spectating = false;
         this.spectateTargetId = null;
         this.guestSpecInfo = null;
+        this.els.hud?.classList.remove('hud-spectating');
         this._updateSpectateBanner();
       }
     }
@@ -3285,6 +3571,10 @@ class HyderabadGame {
         const a = Math.random() * Math.PI * 2;
         this.particles.push({ x: ev.x, y: ev.y, vx: Math.cos(a) * 120, vy: Math.sin(a) * 120, life: 0.4, maxLife: 0.4, size: 5.5, color: ev.gold ? '#fde047' : '#92400e' });
       }
+    } else if (ev.k === 'ping') {
+      this.friendPingTimer = 5.0;
+      this.els.pingBtn?.classList.add('active');
+      sound.playPing();
     } else if (ev.k === 'exp') {
       sound.playExplosion(Math.max(0, 1 - d / 1500));
       if (d < 650 && this.screenShakeEnabled) this.shake = Math.min(18, this.shake + 12);
@@ -3302,10 +3592,15 @@ class HyderabadGame {
     this.spectating = false;
     this.spectateTargetId = null;
     this.guestSpecInfo = null;
+    this.friendPingTimer = 0;
+    this.els.hud?.classList.remove('hud-spectating');
+    this.els.pingBtn?.classList.add('hidden');
     this.els.spectateBanner?.classList.add('hidden');
     this.fullMapOpen = false;
     this.els.fullmap.classList.add('hidden');
     this.els.gameover.classList.remove('hidden');
+    // Never show "Play Again" in multiplayer!
+    this.els.playAgainBtn?.classList.add('hidden');
     const cityName = this.world.city.name;
     this.els.goTitle.textContent = squadVictory
       ? `SQUAD VICTORY IN ${cityName.toUpperCase()}!`

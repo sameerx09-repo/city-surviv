@@ -91,7 +91,13 @@ html, body {
   color: #cbd5e1;
 }
 
+.input-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
 .input-row input {
+  flex: 1;
   width: 100%;
   padding: 11px 14px;
   border-radius: 10px;
@@ -101,12 +107,104 @@ html, body {
   font-size: 15px;
   font-weight: 600;
   outline: none;
-  margin-bottom: 12px;
   user-select: text;
   -webkit-user-select: text;
 }
 .input-row input:focus {
   border-color: #facc15;
+}
+.btn-rand-name {
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1.5px solid #334155;
+  background: #1e293b;
+  color: #f8fafc;
+  font-size: 16px;
+  cursor: pointer;
+}
+.btn-rand-name:hover {
+  border-color: #facc15;
+  background: #334155;
+}
+
+/* Dedicated Clean Invite Join Card (when opening ?room=XXXX link) */
+.invite-card {
+  width: min(440px, 94vw);
+  background: rgba(15, 23, 42, 0.96);
+  border: 1.5px solid rgba(56, 189, 248, 0.55);
+  border-radius: 18px;
+  padding: 26px 24px 20px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+}
+.invite-room-title {
+  font-family: ui-monospace, monospace;
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fde047;
+  background: rgba(250, 204, 21, 0.14);
+  border: 1.5px solid rgba(250, 204, 21, 0.45);
+  border-radius: 10px;
+  padding: 8px 14px;
+}
+.invite-form-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+.invite-name-label {
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #93c5fd;
+}
+.invite-waiting-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+}
+.invite-pills-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.invite-wait-banner {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+.btn-invite-home {
+  margin-top: 4px;
+  background: transparent;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-invite-home:hover {
+  border-color: #64748b;
+  color: #e2e8f0;
+}
+#game-hud.hud-spectating .hud-bottom-center,
+#game-hud.hud-spectating .hud-bottom-right {
+  display: none !important;
 }
 
 .quick-drop-label {
@@ -738,6 +836,20 @@ html, body {
 }
 .util-home:hover {
   background: rgba(185, 28, 28, 0.9);
+}
+.util-ping {
+  border-color: rgba(56, 189, 248, 0.75);
+  background: rgba(2, 132, 199, 0.78);
+  color: #e0f2fe;
+  font-weight: 800;
+}
+.util-ping:hover {
+  background: rgba(14, 165, 233, 0.95);
+}
+.util-ping.active {
+  border-color: #4ade80;
+  background: rgba(22, 163, 74, 0.88);
+  color: #ffffff;
 }
 .perf-badge {
   font-size: 11px;

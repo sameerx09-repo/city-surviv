@@ -18,7 +18,7 @@
     <!-- Top-Right Live City Stats (>10 players ONLY; <=10 cities hidden!) -->
     <div id="lobby-city-stats" class="city-stats-card lobby-city-stats hidden"></div>
 
-    <div class="lobby-card">
+    <div id="lobby-home-card" class="lobby-card">
       <div class="lobby-left">
         <div id="brand-badge" class="brand-badge">HYDERABAD · 18 LANDMARKS · 48 COMBATANTS</div>
         <h1 class="brand-title">INDIA <span>SURVIV</span></h1>
@@ -37,7 +37,8 @@
         </div>
 
         <div class="input-row">
-          <input id="player-name-input" type="text" maxlength="16" placeholder="Enter nickname (e.g. NizamBoss)" value="Hyderabadi" />
+          <input id="player-name-input" type="text" maxlength="16" placeholder="Enter your name" value="" />
+          <button id="btn-rand-name" class="btn-rand-name" type="button" title="Random name">🎲</button>
         </div>
 
         <div class="quick-drop-label">Quick Drop Hotspots:</div>
@@ -122,6 +123,35 @@
         <canvas id="drop-map-canvas" width="512" height="512"></canvas>
       </div>
     </div>
+
+    <!-- DEDICATED CLEAN INVITE JOIN CARD (Shown ONLY when opening a ?room=XXXX invite link!) -->
+    <div id="invite-join-card" class="invite-card hidden">
+      <div id="invite-city-badge" class="brand-badge">FRIEND ROOM INVITE · HYDERABAD</div>
+      <h1 class="brand-title">INDIA <span>SURVIV</span></h1>
+      <div id="invite-room-title" class="invite-room-title">ROOM: -----</div>
+
+      <div id="invite-form-step" class="invite-form-step">
+        <label for="invite-name-input" class="invite-name-label">Enter Your Name to Join:</label>
+        <div class="input-row">
+          <input id="invite-name-input" type="text" maxlength="16" placeholder="Type your name" value="" autocomplete="off" />
+          <button id="btn-invite-rand-name" class="btn-rand-name" type="button" title="Random name">🎲</button>
+        </div>
+        <button id="btn-invite-join" class="btn-primary">JOIN ROOM</button>
+      </div>
+
+      <div id="invite-waiting-step" class="invite-waiting-step hidden">
+        <div class="invite-pills-row">
+          <span id="invite-mode-pill" class="room-mode-pill">SQUAD CO-OP</span>
+          <span id="invite-count-badge" class="room-count">1 / 3</span>
+        </div>
+        <div id="invite-roster" class="room-roster"></div>
+        <div id="invite-wait-banner" class="invite-wait-banner">WAITING FOR HOST TO START...</div>
+      </div>
+
+      <div id="invite-status-msg" class="room-status-msg hidden"></div>
+
+      <button id="btn-invite-home" class="btn-invite-home" type="button">Cancel &amp; Go to Home</button>
+    </div>
   </div>
 
   <!-- IN-GAME HUD OVERLAY -->
@@ -168,6 +198,7 @@
         </div>
       </div>
       <div class="util-row">
+        <button id="btn-ping" class="util-btn util-ping hidden" title="[P] Show where your friends are">Ping</button>
         <button id="btn-home" class="util-btn util-home" title="Exit match & return to Home">Home</button>
         <button id="btn-mute" class="util-btn">SFX: On</button>
         <button id="btn-res" class="util-btn">Res: HD</button>

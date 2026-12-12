@@ -134,6 +134,24 @@ class SoundEngine {
     src.stop(now + 0.65);
   }
 
+  // Crisp sonar ping when locating friends in multiplayer
+  playPing() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [880, 1320].forEach((freq, idx) => {
+      const start = now + idx * 0.08;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(this.volume * 0.42, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.25);
+    });
+  }
+
   // Iconic Indian Auto-Rickshaw "Pee-Peeep!" horn!
   playAutoHorn() {
     if (this.muted || !this.ctx) return;
