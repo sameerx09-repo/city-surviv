@@ -103,6 +103,8 @@ class HyderabadGame {
     this.inputSendTimer = 0;
     this.obsById = new Map();
     this.guestAliveCount = TOTAL_COMBATANTS;
+    this.roomMode = 'squad'; // 'squad' (Friends Team vs Bots) | 'ffa' (Free-For-All)
+    this.squadMates = []; // Guest-side list of alive teammates [[id, x, y, tag, color, hp]]
     this.spectating = false;
     this.spectateTargetId = null;
     this.guestSpecInfo = null;
@@ -122,12 +124,15 @@ class HyderabadGame {
         this.exitToHome(reason || 'Host ended the room.', true);
       },
       onRoomReady: (info) => {
+        this.roomMode = info.roomMode || 'squad';
         this._syncRoomUI();
         this._updateUrlRoom(info.roomCode, info.cityId);
         const need = Math.max(0, (info.maxPlayers || 3) - 1);
-        this._setRoomStatus(`Room ${info.roomCode} ready! Waiting for ${need} more ${need === 1 ? 'member' : 'members'} (1/${info.maxPlayers}).`, false);
+        const modeTxt = this.roomMode === 'squad' ? 'Squad Co-op' : 'Free-For-All';
+        this._setRoomStatus(`Room ${info.roomCode} (${modeTxt}) ready! Waiting for ${need} more ${need === 1 ? 'member' : 'members'} (1/${info.maxPlayers}).`, false);
       },
       onRosterUpdate: (info) => {
+        if (info.roomMode) this.roomMode = info.roomMode;
         if (this.net.role === 'guest' && info.cityId && info.cityId !== this.selectedCityId) {
           this._selectCity(info.cityId, true);
         }
@@ -172,6 +177,14 @@ class HyderabadGame {
     this.els.roomStatus.classList.toggle('err', !!isErr);
   }
 
+  _isSquadMode() {
+    return (this.net.role === 'host' || this.net.role === 'guest') && this.roomMode === 'squad';
+  }
+
+  _isFriendly(a, b) {
+    return !!(a && b && a !== b && this._isSquadMode() && a.isHuman && b.isHuman);
+  }
+
   exitToHome(statusMsg = '', isErr = false) {
     // Cleanly tear down any Friend Room, clear URL params & room inputs, and reset to fresh Solo Home
     this.net.destroy(true);
@@ -179,6 +192,8 @@ class HyderabadGame {
     if (this.els.roomCodeInput) this.els.roomCodeInput.value = '';
 
     this.state = 'lobby';
+    this.roomMode = this.els.roomModeSelect?.value || 'squad';
+    this.squadMates = [];
     this.spectating = false;
     this.spectateTargetId = null;
     this.guestSpecInfo = null;
@@ -257,10 +272,16 @@ class HyderabadGame {
     this.els.roomCount.classList.toggle('hidden', !inRoom);
 
     if (inRoom) {
+      this.roomMode = this.net.roomMode || this.roomMode || 'squad';
       const cap = this.net.maxPlayers || MAX_ROOM_PLAYERS;
       const count = this.net.roster.length;
       const ready = count >= cap;
       this.els.roomCodeDisplay.textContent = `ROOM: ${this.net.roomCode}`;
+      if (this.els.roomModePill) {
+        const isSquad = this.roomMode === 'squad';
+        this.els.roomModePill.textContent = isSquad ? 'SQUAD CO-OP' : 'FREE-FOR-ALL';
+        this.els.roomModePill.classList.toggle('ffa', !isSquad);
+      }
       this.els.roomCount.textContent = `${count} / ${cap}`;
       this.els.roomRoster.innerHTML = this.net.roster
         .map(r => `<span class="roster-chip ${r.isHost ? 'host' : ''}"><span class="roster-tag">[${r.tag || makePlayerTag(r.name)}]</span>${r.isHost ? '★ ' : ''}${r.name}</span>`)
@@ -452,6 +473,8 @@ class HyderabadGame {
       roomCodeDisplay: document.getElementById('room-code-display'),
       roomCodeInput: document.getElementById('room-code-input'),
       roomSizeSelect: document.getElementById('room-size-select'),
+      roomModeSelect: document.getElementById('room-mode-select'),
+      roomModePill: document.getElementById('room-mode-pill'),
       roomRoster: document.getElementById('room-roster'),
       roomStatus: document.getElementById('room-status-msg'),
       spectateBanner: document.getElementById('spectate-banner'),
@@ -468,7 +491,9 @@ class HyderabadGame {
       sound.unlock();
       const name = (this.els.playerName.value || '').trim() || 'Host';
       const targetMembers = Number(this.els.roomSizeSelect?.value || 3);
-      try { this.net.createRoom(name, this.selectedCityId, this.selectedDrop, targetMembers); }
+      const roomMode = this.els.roomModeSelect?.value || 'squad';
+      this.roomMode = roomMode;
+      try { this.net.createRoom(name, this.selectedCityId, this.selectedDrop, targetMembers, roomMode); }
       catch (err) { this._setRoomStatus(err.message, true); }
     });
     this.els.specNextBtn?.addEventListener('click', (e) => {
@@ -917,6 +942,8 @@ class HyderabadGame {
     this.killfeed = [];
     this.remoteInputs.clear();
     this.guestSpectateMap.clear();
+    this.squadMates = [];
+    if (this.net.role === 'host') this.roomMode = this.net.roomMode || 'squad';
     this.discoveredPois.clear();
     this.currentPoi = null;
     this.matchTime = 0;
@@ -1008,6 +1035,7 @@ class HyderabadGame {
         cityId: this.selectedCityId,
         seed,
         gameMode: this.gameMode,
+        roomMode: this.roomMode,
         idMap,
         tagMap
       });
@@ -1031,6 +1059,8 @@ class HyderabadGame {
   _startGuestMatch(msg) {
     this.selectedCityId = msg.cityId || this.selectedCityId;
     this.gameMode = msg.gameMode || 'surviv';
+    this.roomMode = msg.roomMode || this.net.roomMode || 'squad';
+    this.squadMates = [];
     this.world = new CityWorld(this.selectedCityId, msg.seed || 500001);
     this.world.lowResTerrain = this.lowRes;
     this._indexWorldObstacles();
@@ -1340,7 +1370,7 @@ class HyderabadGame {
         }
       }
       for (const other of this.combatants) {
-        if (other === c || !other.alive || other.vehicle) continue;
+        if (other === c || !other.alive || other.vehicle || this._isFriendly(c, other)) continue;
         if (dist(hx, hy, other.x, other.y) < other.radius + 25) {
           this._damageCombatant(other, w.damage, c, 'Fists');
         }
@@ -1499,6 +1529,7 @@ class HyderabadGame {
 
   _damageCombatant(victim, rawDmg, attacker, weaponName) {
     if (!victim.alive) return;
+    if (this._isFriendly(attacker, victim)) return;
 
     // Authentic Surviv.io Vest + Helmet Damage Reduction! (Storm ignores armor)
     let dmg = rawDmg;
@@ -1559,16 +1590,25 @@ class HyderabadGame {
       victim.finalRank = aliveList.length + 1;
 
       if (this.net.role === 'host') {
-        const matchOver = aliveList.length <= 1 || aliveHumans.length === 0;
+        const isSquad = this._isSquadMode();
+        const aliveBots = aliveList.filter(c => !c.isHuman);
+        const squadWon = isSquad && aliveBots.length === 0 && aliveHumans.length > 0;
+        const matchOver = isSquad
+          ? (squadWon || aliveHumans.length === 0)
+          : (aliveList.length <= 1 || aliveHumans.length === 0);
+
         if (matchOver) {
-          const champ = aliveList.length === 1 ? aliveList[0] : null;
-          const winnerLabel = champ ? (champ.isHuman ? `[${champ.tag}] ${champ.name}` : champ.name) : '';
+          const champ = squadWon ? null : (aliveList.length === 1 ? aliveList[0] : null);
+          const winnerLabel = squadWon
+            ? 'YOUR FRIEND SQUAD'
+            : (champ ? (champ.isHuman ? `[${champ.tag}] ${champ.name}` : champ.name) : '');
           for (const [peerId] of this.net.connections.entries()) {
             const gc = this.combatants.find(c => c.peerId === peerId);
-            const gRank = gc ? (gc.alive ? 1 : (gc.finalRank || aliveList.length + 1)) : aliveList.length + 1;
+            const gRank = squadWon ? 1 : (gc ? (gc.alive ? 1 : (gc.finalRank || aliveList.length + 1)) : aliveList.length + 1);
             this.net.sendToGuest(peerId, {
               t: 'over',
-              victory: !!(champ && champ.peerId === peerId),
+              victory: squadWon || !!(champ && champ.peerId === peerId),
+              squadVictory: squadWon,
               winnerId: champ?.peerId || null,
               winnerName: winnerLabel,
               rank: gRank,
@@ -1578,7 +1618,7 @@ class HyderabadGame {
             });
           }
           this.net.matchStarted = false;
-          this._endMatch(champ === this.player);
+          this._endMatch(squadWon || champ === this.player, squadWon);
         } else {
           // Automatically turn ANY killed friend (Host OR Guest) into a Spectator!
           if (victim.isPlayer) {
@@ -1631,7 +1671,7 @@ class HyderabadGame {
     this.floatTexts.push({ x, y, text, color, life: 0.9, maxLife: 0.9 });
   }
 
-  _endMatch(victory) {
+  _endMatch(victory, squadVictory = false) {
     this.state = 'gameover';
     this.spectating = false;
     this.spectateTargetId = null;
@@ -1643,9 +1683,17 @@ class HyderabadGame {
     const aliveRemaining = this.combatants.filter(c => c.alive).length;
     const rank = victory ? 1 : (this.player.finalRank || aliveRemaining + 1);
     const cityName = this.world.city.name;
-    this.els.goTitle.textContent = victory ? `WINNER WINNER IN ${cityName.toUpperCase()}!` : `ELIMINATED IN ${cityName.toUpperCase()}`;
+    this.els.goTitle.textContent = squadVictory
+      ? `SQUAD VICTORY IN ${cityName.toUpperCase()}!`
+      : victory
+        ? `WINNER WINNER IN ${cityName.toUpperCase()}!`
+        : `ELIMINATED IN ${cityName.toUpperCase()}`;
     this.els.goTitle.className = victory ? 'go-title victory' : 'go-title defeat';
-    this.els.goSub.textContent = victory ? `You conquered ${cityName}!` : `Rank #${rank} of ${TOTAL_COMBATANTS}`;
+    this.els.goSub.textContent = squadVictory
+      ? `Your friend squad eliminated all enemies in ${cityName}!`
+      : victory
+        ? `You conquered ${cityName}!`
+        : `Rank #${rank} of ${TOTAL_COMBATANTS}`;
     this.els.goRank.textContent = `#${rank}`;
     this.els.goKills.textContent = String(this.player.kills);
     this.els.goDamage.textContent = String(Math.round(this.player.damageDealt));
@@ -1791,7 +1839,7 @@ class HyderabadGame {
 
       if (v.speed > 170) {
         for (const other of this.combatants) {
-          if (other === p || !other.alive || other.vehicle) continue;
+          if (other === p || !other.alive || other.vehicle || this._isFriendly(p, other)) continue;
           if (dist(v.x, v.y, other.x, other.y) < v.radius + other.radius + 4) {
             this._damageCombatant(other, 42, p, 'Auto-Rickshaw');
             other.x += Math.cos(v.angle) * 32;
@@ -2075,6 +2123,7 @@ class HyderabadGame {
 
       for (const v of this.world.vehicles) {
         if (v.dead || v.driver === b.owner) continue;
+        if (v.driver && this._isFriendly(b.owner, v.driver)) continue;
         if (dist(b.x, b.y, v.x, v.y) < v.radius + 4) {
           this._damageVehicle(v, b.damage, b.owner);
           hit = true;
@@ -2084,7 +2133,7 @@ class HyderabadGame {
       if (hit) { this.bullets.splice(i, 1); continue; }
 
       for (const c of this.combatants) {
-        if (!c.alive || c === b.owner || c.vehicle) continue;
+        if (!c.alive || c === b.owner || c.vehicle || this._isFriendly(b.owner, c)) continue;
         if (dist(b.x, b.y, c.x, c.y) < c.radius + 3) {
           this._damageCombatant(c, b.damage, b.owner, b.weaponName);
           hit = true;
@@ -2598,12 +2647,13 @@ class HyderabadGame {
 
     // Friend Room: ALWAYS show crisp 3-char name tag pill above EVERY human player (self + friends; bots stay nameless!)
     const inFriendRoom = this.net.role === 'host' || this.net.role === 'guest';
+    const isSquadMate = this._isSquadMode() && c.isHuman && !c.isPlayer;
     if (inFriendRoom && c.isHuman) {
       const tag = (c.tag || makePlayerTag(c.name)).slice(0, 3).toUpperCase();
-      const woundedFriend = !c.isPlayer && c.hp < c.maxHp;
+      const showHpBar = !c.isPlayer && (isSquadMate || c.hp < c.maxHp);
       const tagY = (c.isPlayer && c.action)
         ? (c.y - c.radius - 36)
-        : woundedFriend
+        : showHpBar
           ? (c.y - c.radius - 24)
           : (c.y - c.radius - 17);
       ctx.save();
@@ -2611,28 +2661,39 @@ class HyderabadGame {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const padX = 6;
-      const boxW = Math.max(30, ctx.measureText(tag).width + padX * 2);
+      const dotExtra = isSquadMate ? 8 : 0;
+      const textW = ctx.measureText(tag).width;
+      const boxW = Math.max(30, textW + padX * 2 + dotExtra);
       const boxH = 16;
       const bx = c.x - boxW / 2;
       const by = tagY - boxH / 2;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-      ctx.strokeStyle = c.isPlayer ? '#facc15' : (c.color || '#38bdf8');
+      ctx.fillStyle = isSquadMate ? 'rgba(6, 78, 59, 0.9)' : 'rgba(15, 23, 42, 0.88)';
+      ctx.strokeStyle = c.isPlayer ? '#facc15' : isSquadMate ? '#4ade80' : (c.color || '#38bdf8');
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.roundRect(bx, by, boxW, boxH, 5);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = c.isPlayer ? '#fde047' : '#f8fafc';
-      ctx.fillText(tag, c.x, tagY + 0.5);
+      if (isSquadMate) {
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.arc(bx + 7, tagY, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = c.isPlayer ? '#fde047' : isSquadMate ? '#dcfce7' : '#f8fafc';
+      ctx.fillText(tag, c.x + (isSquadMate ? 3.5 : 0), tagY + 0.5);
       ctx.restore();
     }
 
-    // Bot/Friend mini HP bar when wounded
-    if (!c.isPlayer && c.hp < c.maxHp) {
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    // Squadmate HP bar (green/yellow/red) or Enemy/Rival wounded red HP bar
+    if (!c.isPlayer && (isSquadMate || c.hp < c.maxHp)) {
+      const pct = clamp(c.hp / c.maxHp, 0, 1);
+      ctx.fillStyle = 'rgba(0,0,0,0.7)';
       ctx.fillRect(c.x - 18, c.y - 31, 36, 5);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(c.x - 17, c.y - 30, 34 * clamp(c.hp / c.maxHp, 0, 1), 3);
+      ctx.fillStyle = isSquadMate
+        ? (pct > 0.5 ? '#4ade80' : pct > 0.25 ? '#facc15' : '#ef4444')
+        : '#ef4444';
+      ctx.fillRect(c.x - 17, c.y - 30, 34 * pct, 3);
     }
   }
 
@@ -2647,6 +2708,9 @@ class HyderabadGame {
       return this.player;
     }
     const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
+    const squadMatesPack = this._isSquadMode()
+      ? aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)])
+      : [];
     if (!aliveHumans.length) return this.player;
     let target = aliveHumans.find(c => c.id === this.spectateTargetId);
     if (!target) {
@@ -2663,6 +2727,9 @@ class HyderabadGame {
       return;
     }
     const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
+    const squadMatesPack = this._isSquadMode()
+      ? aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)])
+      : [];
     if (aliveHumans.length < 2) return;
     const curIdx = aliveHumans.findIndex(c => c.id === this.spectateTargetId);
     const next = aliveHumans[(curIdx + 1) % aliveHumans.length];
@@ -2738,6 +2805,28 @@ class HyderabadGame {
       mctx.beginPath(); mctx.moveTo(pm.x, pm.y); mctx.lineTo(em.x, em.y); mctx.stroke();
     }
 
+    // Squad Co-op: show live teammate dots + 3-char tags on Minimap!
+    const matesList = this._isSquadMode()
+      ? (this.net.role === 'host'
+          ? this.combatants.filter(c => c.alive && c.isHuman).map(c => [c.id, c.x, c.y, c.tag || makePlayerTag(c.name), c.color])
+          : this.squadMates)
+      : [];
+    if (matesList.length) {
+      mctx.font = '900 8.5px ui-monospace, monospace';
+      mctx.textAlign = 'center';
+      for (const [mid, mx, my, mtag] of matesList) {
+        if (mid === viewPos.id) continue;
+        const mm = toMini(mx, my);
+        if (mm.x < 4 || mm.x > ms - 4 || mm.y < 4 || mm.y > ms - 4) continue;
+        mctx.fillStyle = '#4ade80'; mctx.strokeStyle = '#0f172a'; mctx.lineWidth = 1.8;
+        mctx.beginPath(); mctx.arc(mm.x, mm.y, 4, 0, Math.PI * 2); mctx.fill(); mctx.stroke();
+        mctx.strokeStyle = 'rgba(15, 23, 42, 0.9)'; mctx.lineWidth = 2.5;
+        mctx.strokeText(mtag, mm.x, mm.y - 6.5);
+        mctx.fillStyle = '#bbf7d0';
+        mctx.fillText(mtag, mm.x, mm.y - 6.5);
+      }
+    }
+
     mctx.fillStyle = this.spectating ? '#38bdf8' : '#facc15'; mctx.strokeStyle = '#0f172a'; mctx.lineWidth = 2;
     mctx.beginPath(); mctx.arc(pm.x, pm.y, 4.5, 0, Math.PI * 2); mctx.fill(); mctx.stroke();
 
@@ -2767,6 +2856,21 @@ class HyderabadGame {
       const metro = this.world.getMetroPose();
       fctx.fillStyle = '#38bdf8'; fctx.strokeStyle = '#0f172a'; fctx.lineWidth = 2;
       fctx.beginPath(); fctx.arc(metro.x * s, metro.y * s, 5, 0, Math.PI * 2); fctx.fill(); fctx.stroke();
+
+      // Squad Co-op: show all alive teammates on Full Tactical Map!
+      if (matesList.length) {
+        fctx.font = '900 11px ui-monospace, monospace';
+        fctx.textAlign = 'center';
+        for (const [mid, mx, my, mtag] of matesList) {
+          if (mid === viewPos.id) continue;
+          fctx.fillStyle = '#4ade80'; fctx.strokeStyle = '#0f172a'; fctx.lineWidth = 2.2;
+          fctx.beginPath(); fctx.arc(mx * s, my * s, 6, 0, Math.PI * 2); fctx.fill(); fctx.stroke();
+          fctx.strokeStyle = 'rgba(15, 23, 42, 0.9)'; fctx.lineWidth = 3;
+          fctx.strokeText(mtag, mx * s, my * s - 10);
+          fctx.fillStyle = '#bbf7d0';
+          fctx.fillText(mtag, mx * s, my * s - 10);
+        }
+      }
 
       fctx.fillStyle = this.spectating ? '#38bdf8' : '#facc15'; fctx.strokeStyle = '#0f172a'; fctx.lineWidth = 2.5;
       fctx.beginPath(); fctx.arc(viewPos.x * s, viewPos.y * s, 7, 0, Math.PI * 2); fctx.fill(); fctx.stroke();
@@ -2836,7 +2940,7 @@ class HyderabadGame {
         c.x = v.x; c.y = v.y; c.angle = v.angle;
         if (v.speed > 170) {
           for (const other of this.combatants) {
-            if (other === c || !other.alive || other.vehicle) continue;
+            if (other === c || !other.alive || other.vehicle || this._isFriendly(c, other)) continue;
             if (dist(v.x, v.y, other.x, other.y) < v.radius + other.radius + 4) {
               this._damageCombatant(other, 42, c, this.world.city.vehicleName || 'Auto-Rickshaw');
               other.x += Math.cos(v.angle) * 32;
@@ -2881,6 +2985,9 @@ class HyderabadGame {
     };
 
     const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
+    const squadMatesPack = this._isSquadMode()
+      ? aliveHumans.map(h => [h.id, Math.round(h.x), Math.round(h.y), h.tag || makePlayerTag(h.name), h.color, Math.round(h.hp)])
+      : [];
 
     for (const [peerId] of this.net.connections.entries()) {
       const gc = this.combatants.find(c => c.peerId === peerId);
@@ -2970,6 +3077,7 @@ class HyderabadGame {
             hp: Math.round(specTarget.hp)
           } : null
         },
+        mates: squadMatesPack,
         chars, obs, loots, vehs, bullets, grenades
       });
     }
@@ -3013,6 +3121,7 @@ class HyderabadGame {
   _applyGuestSnapshot(s) {
     if (this.net.role !== 'guest' || !this.player) return;
     this.guestAliveCount = s.a;
+    this.squadMates = s.mates || [];
     this.world.metroProgress = s.mp;
     this.world.metroDir = s.md;
 
@@ -3179,7 +3288,8 @@ class HyderabadGame {
   }
 
   _handleGuestMatchOver(msg) {
-    const won = msg.winnerId === this.net.myId;
+    const won = !!(msg.victory || msg.squadVictory || msg.winnerId === this.net.myId);
+    const squadVictory = !!msg.squadVictory;
     this.state = 'gameover';
     this.spectating = false;
     this.spectateTargetId = null;
@@ -3189,11 +3299,17 @@ class HyderabadGame {
     this.els.fullmap.classList.add('hidden');
     this.els.gameover.classList.remove('hidden');
     const cityName = this.world.city.name;
-    this.els.goTitle.textContent = won ? `WINNER WINNER IN ${cityName.toUpperCase()}!` : `MATCH OVER IN ${cityName.toUpperCase()}`;
+    this.els.goTitle.textContent = squadVictory
+      ? `SQUAD VICTORY IN ${cityName.toUpperCase()}!`
+      : won
+        ? `WINNER WINNER IN ${cityName.toUpperCase()}!`
+        : `MATCH OVER IN ${cityName.toUpperCase()}`;
     this.els.goTitle.className = won ? 'go-title victory' : 'go-title defeat';
-    this.els.goSub.textContent = won
-      ? `You conquered ${cityName}!`
-      : msg.winnerName ? `Winner: ${msg.winnerName}` : `Rank #${msg.rank || 2} of ${TOTAL_COMBATANTS}`;
+    this.els.goSub.textContent = squadVictory
+      ? `Your friend squad eliminated all enemies in ${cityName}!`
+      : won
+        ? `You conquered ${cityName}!`
+        : msg.winnerName ? `Winner: ${msg.winnerName}` : `Rank #${msg.rank || 2} of ${TOTAL_COMBATANTS}`;
     this.els.goRank.textContent = won ? '#1' : `#${msg.rank || 2}`;
     this.els.goKills.textContent = String(msg.kills ?? this.player?.kills ?? 0);
     this.els.goDamage.textContent = String(msg.damage ?? Math.round(this.player?.damageDealt || 0));

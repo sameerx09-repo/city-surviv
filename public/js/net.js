@@ -48,6 +48,7 @@ export class RoomNet {
     this.connections = new Map(); // peerId -> DataConnection
     this.roster = []; // [{ id, name, tag, dropX, dropY, isHost }]
     this.maxPlayers = 3;
+    this.roomMode = 'squad'; // 'squad' (Friends Team vs Bots) | 'ffa' (Free-For-All)
     this.matchStarted = false;
 
     // Guest state
@@ -74,6 +75,7 @@ export class RoomNet {
     this.roomCode = null;
     this.roster = [];
     this.maxPlayers = 3;
+    this.roomMode = 'squad';
     this.matchStarted = false;
 
     if (notify && oldRole === 'host') {
@@ -96,7 +98,7 @@ export class RoomNet {
     }
   }
 
-  createRoom(hostName, cityId, dropPos, targetMembers = 3) {
+  createRoom(hostName, cityId, dropPos, targetMembers = 3, roomMode = 'squad') {
     this._ensurePeerLib();
     this.destroy();
 
@@ -105,10 +107,12 @@ export class RoomNet {
     this.cityId = cityId;
     this.myName = hostName || 'Host';
     this.maxPlayers = Math.max(MIN_ROOM_PLAYERS, Math.min(MAX_ROOM_PLAYERS, Math.round(Number(targetMembers) || 3)));
+    this.roomMode = roomMode === 'ffa' ? 'ffa' : 'squad';
     this.matchStarted = false;
 
     const peerId = `${PEER_PREFIX}${this.roomCode}`;
-    this.cb.onStatus?.(`Creating ${this.maxPlayers}-member room...`);
+    const modeLabel = this.roomMode === 'squad' ? 'Squad Co-op' : 'Free-For-All';
+    this.cb.onStatus?.(`Creating ${this.maxPlayers}-member ${modeLabel} room...`);
 
     this.peer = new window.Peer(peerId, { config: ICE_CONFIG, debug: 0 });
 
@@ -127,6 +131,7 @@ export class RoomNet {
         roomCode: this.roomCode,
         cityId: this.cityId,
         maxPlayers: this.maxPlayers,
+        roomMode: this.roomMode,
         roster: this.roster
       });
     });
@@ -260,11 +265,13 @@ export class RoomNet {
         } else if (msg.t === 'roster') {
           this.cityId = msg.cityId;
           this.maxPlayers = msg.maxPlayers || MAX_ROOM_PLAYERS;
+          this.roomMode = msg.roomMode === 'ffa' ? 'ffa' : 'squad';
           this.roster = msg.roster || [];
           this.cb.onRosterUpdate?.({
             roomCode: this.roomCode,
             cityId: this.cityId,
             maxPlayers: this.maxPlayers,
+            roomMode: this.roomMode,
             roster: this.roster
           });
         } else if (msg.t === 'start') {
@@ -315,7 +322,7 @@ export class RoomNet {
 
   _broadcastRoster() {
     if (this.role !== 'host') return;
-    const payload = { t: 'roster', cityId: this.cityId, maxPlayers: this.maxPlayers, roster: this.roster };
+    const payload = { t: 'roster', cityId: this.cityId, maxPlayers: this.maxPlayers, roomMode: this.roomMode, roster: this.roster };
     for (const conn of this.connections.values()) {
       if (conn.open) conn.send(payload);
     }
@@ -323,6 +330,7 @@ export class RoomNet {
       roomCode: this.roomCode,
       cityId: this.cityId,
       maxPlayers: this.maxPlayers,
+      roomMode: this.roomMode,
       roster: this.roster
     });
   }
