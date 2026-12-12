@@ -1023,6 +1023,7 @@ class HyderabadGame {
       hitFlash: 0,
       // AI fields
       aiTimer: 0.25 + Math.random() * 0.4,
+      aiLootDelay: 1.5 + Math.random() * 2.5,
       aiGoalX: cfg.x,
       aiGoalY: cfg.y,
       aiStrafeDir: Math.random() < 0.5 ? 1 : -1,
@@ -1155,16 +1156,18 @@ class HyderabadGame {
     }
 
     // Backfill remaining slots up to TOTAL_COMBATANTS with AI bots (all FISTS ONLY!)
-    const minPlayerDist = this.gameMode === 'explore' ? 1100 : 480;
+    const humanSpawns = this.combatants.filter(c => c.isHuman);
+    const minPlayerDist = this.gameMode === 'explore' ? 1150 : (this.wasMultiplayerMatch ? 640 : 480);
     const botPalette = ['#f4d3a1', '#e8b88a', '#d9a477', '#60a5fa', '#f87171', '#4ade80', '#c084fc'];
     for (let i = nextIdx; i < TOTAL_COMBATANTS; i++) {
       let pos = null;
-      for (let tries = 0; tries < 8; tries++) {
+      for (let tries = 0; tries < 10; tries++) {
         const candPoi = pois[(i + tries * 3) % pois.length];
         const ang = Math.random() * Math.PI * 2;
         const rad = 160 + Math.random() * 480;
         const cand = this._safeSpawnPoint(candPoi.x + Math.cos(ang) * rad, candPoi.y + Math.sin(ang) * rad);
-        if (dist(cand.x, cand.y, pPos.x, pPos.y) >= minPlayerDist) {
+        const farFromAllHumans = humanSpawns.every(h => dist(cand.x, cand.y, h.x, h.y) >= minPlayerDist);
+        if (farFromAllHumans) {
           pos = cand;
           break;
         }
@@ -1546,12 +1549,14 @@ class HyderabadGame {
     }
 
     slot.ammoInMag--;
-    c.fireCooldown = c.isPlayer ? w.fireRate : w.fireRate * (this.gameMode === 'explore' ? 1.9 : 1.35);
+    const isGroup = this.wasMultiplayerMatch;
+    const botFireMul = this.gameMode === 'explore' ? 1.9 : (isGroup ? 1.52 : 1.35);
+    c.fireCooldown = c.isHuman ? w.fireRate : w.fireRate * botFireMul;
     c.fireSlowTimer = 0.18;
 
     const muzzleX = c.x + Math.cos(c.angle) * (c.radius + w.barrelLen);
     const muzzleY = c.y + Math.sin(c.angle) * (c.radius + w.barrelLen);
-    const spreadMul = c.isPlayer ? 1.0 : this.gameMode === 'explore' ? 2.5 : 1.75;
+    const spreadMul = c.isHuman ? 1.0 : this.gameMode === 'explore' ? 2.5 : (isGroup ? 2.05 : 1.75);
 
     for (let i = 0; i < (w.pellets || 1); i++) {
       const spread = (Math.random() - 0.5) * w.spread * spreadMul;
@@ -2067,24 +2072,32 @@ class HyderabadGame {
   }
 
   _updateBots(dt) {
-    const p = this.player;
     const isExplore = this.gameMode === 'explore';
-    const sightRange = isExplore ? 340 : 520;
+    const isGroup = this.wasMultiplayerMatch;
+    const sightRange = isExplore ? 340 : (isGroup ? 430 : 500);
+    const earlySettleWindow = this.matchTime < 12;
+    const aliveHumans = this.combatants.filter(c => c.isHuman && c.alive);
 
     for (const bot of this.combatants) {
       if (bot.isHuman || !bot.alive) continue;
       this._updateCombatantActions(bot, dt);
+      if (bot.aiLootDelay > 0) bot.aiLootDelay = Math.max(0, bot.aiLootDelay - dt);
       if (bot.aiBurstPause > 0) bot.aiBurstPause = Math.max(0, bot.aiBurstPause - dt);
       if (bot.aiAcquireTimer > 0) bot.aiAcquireTimer = Math.max(0, bot.aiAcquireTimer - dt);
       if (bot.aiFragCooldown > 0) bot.aiFragCooldown = Math.max(0, bot.aiFragCooldown - dt);
 
-      const dPlayer = p ? dist(bot.x, bot.y, p.x, p.y) : 9999;
-      const isNear = dPlayer < 1400;
+      // Measure distance to NEAREST alive human (Host OR any Guest!) so cover LOS protects everyone!
+      let dHuman = 9999;
+      for (const h of aliveHumans) {
+        const dh = dist(bot.x, bot.y, h.x, h.y);
+        if (dh < dHuman) dHuman = dh;
+      }
+      const isNear = dHuman < 1400;
       const armed = this._hasGun(bot);
 
       bot.aiTimer -= dt;
       if (bot.aiTimer <= 0) {
-        bot.aiTimer = isNear ? 0.22 + Math.random() * 0.14 : 0.36 + Math.random() * 0.25;
+        bot.aiTimer = isNear ? 0.25 + Math.random() * 0.16 : 0.4 + Math.random() * 0.28;
 
         // Heal when wounded
         if (bot.hp < 58 && !bot.action) {
@@ -2095,11 +2108,11 @@ class HyderabadGame {
           this._startConsume(bot, 'chai');
         }
 
-        // Priority 1 (Unarmed): Find ground gun or wooden crate to punch open!
+        // Priority 1 (Unarmed): Realistic human-like loot scan (no Frame-1 540px X-ray!)
         bot.aiTargetLoot = null;
         bot.aiTargetCrate = null;
-        if (!armed) {
-          let bestLoot = null, bestLD = 540;
+        if (!armed && bot.aiLootDelay <= 0) {
+          let bestLoot = null, bestLD = 240;
           for (let i = 0; i < this.world.loots.length; i++) {
             const l = this.world.loots[i];
             if (l.kind !== 'weapon') continue;
@@ -2109,8 +2122,8 @@ class HyderabadGame {
           if (bestLoot) {
             bot.aiTargetLoot = bestLoot;
           } else {
-            const nearObs = this.world.queryObstacles(bot.x, bot.y, 580);
-            let bestCrate = null, bestCD = 580;
+            const nearObs = this.world.queryObstacles(bot.x, bot.y, 340);
+            let bestCrate = null, bestCD = 340;
             for (const o of nearObs) {
               if (o.type !== 'crate' || o.dead) continue;
               const d = dist(bot.x, bot.y, o.x, o.y);
@@ -2122,10 +2135,12 @@ class HyderabadGame {
 
         // Priority 2: Find visible enemy with REAL Line-of-Sight check!
         let bestTarget = null;
-        let bestTD = armed ? (isNear ? sightRange : 360) : 95; // Unarmed bots only fistfight if literally cornered
+        let bestTD = armed ? (isNear ? sightRange : 340) : 90; // Unarmed bots only fistfight if cornered
         for (const other of this.combatants) {
           if (other === bot || !other.alive) continue;
           const d = dist(bot.x, bot.y, other.x, other.y);
+          // Give human players a fair 12s early settle-in window to loot crates before bots hunt them!
+          if (earlySettleWindow && other.isHuman && d > 210) continue;
           if (d >= bestTD) continue;
           // Respect Charminar, TSRTC buses, stalls & boulders as real cover!
           if (isNear && !this.world.hasLineOfSight(bot.x, bot.y, other.x, other.y)) continue;
@@ -2135,7 +2150,7 @@ class HyderabadGame {
 
         if (bestTarget && bestTarget.id !== bot.aiLastTargetId) {
           bot.aiLastTargetId = bestTarget.id;
-          bot.aiAcquireTimer = isExplore ? 0.72 : 0.36; // Realistic human reaction time!
+          bot.aiAcquireTimer = isExplore ? 0.75 : (isGroup ? 0.58 : 0.42); // Realistic reaction time
         } else if (!bestTarget) {
           bot.aiLastTargetId = null;
         }
@@ -2156,8 +2171,9 @@ class HyderabadGame {
 
       // Execute Movement & Actions
       let vx = 0, vy = 0;
-      const boostMul = bot.boost >= 50 ? 1.15 : 1.0;
-      const spd = 205 * boostMul * (this.world.isWater(bot.x, bot.y) ? 0.65 : 1);
+      const boostMul = bot.boost >= 50 ? 1.12 : 1.0;
+      const baseBotSpd = isGroup ? 182 : 198;
+      const spd = baseBotSpd * boostMul * (this.world.isWater(bot.x, bot.y) ? 0.65 : 1);
 
       if (bot.aiTarget && bot.aiTarget.alive) {
         const t = bot.aiTarget;
@@ -2169,25 +2185,29 @@ class HyderabadGame {
           // Ensure best gun is equipped
           if (bot.activeSlot >= 2 && bot.slots[0]) bot.activeSlot = 0;
           const w = this._activeWeapon(bot);
-          const idealD = w.id === 'shotgun' ? 160 : w.id === 'sniper' ? 430 : 285;
+          const idealD = w.id === 'shotgun' ? 160 : w.id === 'sniper' ? 410 : 275;
           const fwd = d > idealD + 45 ? 0.6 : d < idealD - 60 ? -0.55 : 0;
-          const strafe = bot.aiStrafeDir * 0.72;
+          const strafe = bot.aiStrafeDir * 0.68;
           vx = Math.cos(ang) * fwd - Math.sin(ang) * strafe;
           vy = Math.sin(ang) * fwd + Math.cos(ang) * strafe;
 
           // Occasionally lob a Mirchi Frag if armed with one!
-          if (!isExplore && (bot.slots[3].count || 0) > 0 && d > 190 && d < 420 && bot.aiFragCooldown <= 0) {
+          if (!isExplore && (bot.slots[3].count || 0) > 0 && d > 190 && d < 400 && bot.aiFragCooldown <= 0) {
             const prevSlot = bot.activeSlot;
             bot.activeSlot = 3;
             this._tryFire(bot, true);
             bot.activeSlot = prevSlot;
-            bot.aiFragCooldown = 8 + Math.random() * 6;
+            bot.aiFragCooldown = isGroup ? (14 + Math.random() * 8) : (9 + Math.random() * 6);
           } else if (d < Math.min(w.range * 0.88, sightRange) && bot.aiAcquireTimer <= 0 && bot.aiBurstPause <= 0 && bot.fireCooldown <= 0) {
             this._tryFire(bot, true);
             bot.aiBurstLeft--;
             if (bot.aiBurstLeft <= 0) {
-              bot.aiBurstLeft = isExplore ? 2 : 3 + Math.floor(Math.random() * 2);
-              bot.aiBurstPause = isExplore ? 1.2 + Math.random() * 0.7 : 0.48 + Math.random() * 0.45;
+              bot.aiBurstLeft = isExplore ? 2 : (isGroup ? 2 + Math.floor(Math.random() * 2) : 3 + Math.floor(Math.random() * 2));
+              bot.aiBurstPause = isExplore
+                ? 1.2 + Math.random() * 0.7
+                : isGroup
+                  ? 0.78 + Math.random() * 0.5
+                  : 0.54 + Math.random() * 0.45;
             }
           }
         } else {
@@ -2198,12 +2218,12 @@ class HyderabadGame {
           if (d < 56) this._tryFire(bot, true);
         }
       } else if (!armed && bot.aiTargetLoot) {
-        // Sprint straight to ground gun!
+        // Sprint to nearby visible ground gun
         const ang = Math.atan2(bot.aiTargetLoot.y - bot.y, bot.aiTargetLoot.x - bot.x);
         bot.angle = ang;
         vx = Math.cos(ang); vy = Math.sin(ang);
       } else if (!armed && bot.aiTargetCrate && !bot.aiTargetCrate.dead) {
-        // Run to crate and PUNCH it open!
+        // Run to crate and punch it open at human-like cadence
         const cObj = bot.aiTargetCrate;
         const d = dist(bot.x, bot.y, cObj.x, cObj.y);
         const ang = Math.atan2(cObj.y - bot.y, cObj.x - bot.x);
@@ -2211,8 +2231,9 @@ class HyderabadGame {
         bot.activeSlot = 2;
         if (d > cObj.radius + 32) {
           vx = Math.cos(ang); vy = Math.sin(ang);
-        } else {
+        } else if (bot.fireCooldown <= 0) {
           this._tryFire(bot, true);
+          bot.fireCooldown = Math.max(bot.fireCooldown, 0.46);
         }
       } else {
         const ang = Math.atan2(bot.aiGoalY - bot.y, bot.aiGoalX - bot.x);
