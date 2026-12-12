@@ -486,6 +486,19 @@ html, body {
 .btn-spec-next:hover {
   background: rgba(14, 165, 233, 0.45);
 }
+.btn-spec-home {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #ef4444;
+  background: rgba(239, 68, 68, 0.25);
+  color: #fecaca;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.btn-spec-home:hover {
+  background: rgba(239, 68, 68, 0.45);
+}
 
 .lobby-right {
   display: flex;
@@ -681,6 +694,8 @@ html, body {
 
 .util-row {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
 }
@@ -693,6 +708,16 @@ html, body {
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
+  pointer-events: auto;
+}
+.util-home {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(127, 29, 29, 0.78);
+  color: #fecaca;
+  font-weight: 800;
+}
+.util-home:hover {
+  background: rgba(185, 28, 28, 0.9);
 }
 .perf-badge {
   font-size: 11px;

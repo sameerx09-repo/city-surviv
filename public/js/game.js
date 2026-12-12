@@ -111,16 +111,15 @@ class HyderabadGame {
     this.net = new RoomNet({
       onStatus: (msg) => this._setRoomStatus(msg, false),
       onError: (msg) => {
-        this._setRoomStatus(msg, true);
-        this._syncRoomUI();
-        if (this.state === 'playing' && this.net.role === 'solo') {
-          this.state = 'lobby';
-          this.spectating = false;
-          this.els.spectateBanner?.classList.add('hidden');
-          this.els.hud.classList.add('hidden');
-          this.els.gameover.classList.add('hidden');
-          this.els.lobby.classList.remove('hidden');
+        if (this.state !== 'lobby' && this.net.role === 'solo') {
+          this.exitToHome(msg, true);
+        } else {
+          this._setRoomStatus(msg, true);
+          this._syncRoomUI();
         }
+      },
+      onRoomClosed: (reason) => {
+        this.exitToHome(reason || 'Host ended the room.', true);
       },
       onRoomReady: (info) => {
         this._syncRoomUI();
@@ -147,6 +146,7 @@ class HyderabadGame {
       },
       onGuestLeave: (peerId) => {
         this.remoteInputs.delete(peerId);
+        this.guestSpectateMap.delete(peerId);
         const c = this.combatants.find(x => x.peerId === peerId && x.alive);
         if (c) this._damageCombatant(c, 999, null, 'Disconnected');
       },
@@ -170,6 +170,46 @@ class HyderabadGame {
     this.els.roomStatus.textContent = msg || '';
     this.els.roomStatus.classList.toggle('hidden', !msg);
     this.els.roomStatus.classList.toggle('err', !!isErr);
+  }
+
+  exitToHome(statusMsg = '', isErr = false) {
+    // Cleanly tear down any Friend Room, clear URL params & room inputs, and reset to fresh Solo Home
+    this.net.destroy(true);
+    this._updateUrlRoom(null, null);
+    if (this.els.roomCodeInput) this.els.roomCodeInput.value = '';
+
+    this.state = 'lobby';
+    this.spectating = false;
+    this.spectateTargetId = null;
+    this.guestSpecInfo = null;
+    this.guestSpectateMap.clear();
+    this.remoteInputs.clear();
+    this.pendingGuestActs = [];
+    this.fullMapOpen = false;
+    this.keys.clear();
+    this.mouse.down = false;
+    this.touch.moveId = null;
+    this.touch.aimId = null;
+    this.touch.aimActive = false;
+    this.touch.fireBtnDown = false;
+    this.combatants = [];
+    this.bullets = [];
+    this.grenades = [];
+    this.particles = [];
+    this.killfeed = [];
+    this.player = null;
+
+    this.els.spectateBanner?.classList.add('hidden');
+    this.els.touchLayer?.classList.add('hidden');
+    this.els.fullmap?.classList.add('hidden');
+    this.els.gameover?.classList.add('hidden');
+    this.els.hud?.classList.add('hidden');
+    this.els.lobby?.classList.remove('hidden');
+
+    this._setRoomStatus(statusMsg, isErr);
+    this._syncRoomUI();
+    this._renderDropMap();
+    this._pollCityStats();
   }
 
   _getInviteUrl() {
@@ -416,7 +456,9 @@ class HyderabadGame {
       roomStatus: document.getElementById('room-status-msg'),
       spectateBanner: document.getElementById('spectate-banner'),
       spectateText: document.getElementById('spectate-text'),
-      specNextBtn: document.getElementById('btn-spec-next')
+      specNextBtn: document.getElementById('btn-spec-next'),
+      specHomeBtn: document.getElementById('btn-spec-home'),
+      homeBtn: document.getElementById('btn-home')
     };
 
     if (IS_TOUCH_DEVICE) this.els.resBtn.textContent = 'Res: Eco';
@@ -432,6 +474,14 @@ class HyderabadGame {
     this.els.specNextBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       this._cycleSpectateTarget();
+    });
+    this.els.specHomeBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.exitToHome();
+    });
+    this.els.homeBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.exitToHome();
     });
     document.getElementById('btn-join-room').addEventListener('click', () => {
       sound.unlock();
@@ -456,8 +506,9 @@ class HyderabadGame {
       window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, '_blank');
     });
     document.getElementById('btn-leave-room').addEventListener('click', () => {
-      this.net.destroy();
+      this.net.destroy(true);
       this._updateUrlRoom(null, null);
+      if (this.els.roomCodeInput) this.els.roomCodeInput.value = '';
       this._setRoomStatus('', false);
       this._syncRoomUI();
     });
@@ -517,12 +568,7 @@ class HyderabadGame {
       this.startMatch();
     });
     this.els.backLobbyBtn.addEventListener('click', () => {
-      this.state = 'lobby';
-      this.els.gameover.classList.add('hidden');
-      this.els.hud.classList.add('hidden');
-      this.els.lobby.classList.remove('hidden');
-      this._syncRoomUI();
-      this._renderDropMap();
+      this.exitToHome();
     });
 
     // 4 Weapon slots click (Primary, Secondary, Fists, Mirchi Frag)

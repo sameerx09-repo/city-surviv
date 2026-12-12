@@ -60,24 +60,40 @@ export class RoomNet {
     }
   }
 
-  destroy() {
-    for (const conn of this.connections.values()) {
-      try { conn.close(); } catch (_) {}
-    }
+  destroy(notify = false) {
+    const oldRole = this.role;
+    const oldConns = Array.from(this.connections.values());
+    const oldHostConn = this.hostConn;
+    const oldPeer = this.peer;
+
+    // Immediately reset local state synchronously so callers & UI see 'solo' right away
     this.connections.clear();
-    if (this.hostConn) {
-      try { this.hostConn.close(); } catch (_) {}
-      this.hostConn = null;
-    }
-    if (this.peer) {
-      try { this.peer.destroy(); } catch (_) {}
-      this.peer = null;
-    }
+    this.hostConn = null;
+    this.peer = null;
     this.role = 'solo';
     this.roomCode = null;
     this.roster = [];
     this.maxPlayers = 3;
     this.matchStarted = false;
+
+    if (notify && oldRole === 'host') {
+      for (const conn of oldConns) {
+        try { if (conn.open) conn.send({ t: 'closed', reason: 'Host exited and closed the room.' }); } catch (_) {}
+      }
+    } else if (notify && oldRole === 'guest' && oldHostConn) {
+      try { if (oldHostConn.open) oldHostConn.send({ t: 'leave' }); } catch (_) {}
+    }
+
+    const teardown = () => {
+      for (const conn of oldConns) { try { conn.close(); } catch (_) {} }
+      if (oldHostConn) { try { oldHostConn.close(); } catch (_) {} }
+      if (oldPeer) { try { oldPeer.destroy(); } catch (_) {} }
+    };
+    if (notify && (oldConns.length || oldHostConn)) {
+      setTimeout(teardown, 75);
+    } else {
+      teardown();
+    }
   }
 
   createRoom(hostName, cityId, dropPos, targetMembers = 3) {
@@ -131,8 +147,23 @@ export class RoomNet {
         this.connections.set(conn.peer, conn);
       });
 
+      let left = false;
+      const handleLeave = () => {
+        if (left) return;
+        left = true;
+        this.connections.delete(conn.peer);
+        this.roster = this.roster.filter(r => r.id !== conn.peer);
+        this.cb.onGuestLeave?.(conn.peer);
+        this._broadcastRoster();
+      };
+
       conn.on('data', (msg) => {
         if (!msg || typeof msg !== 'object') return;
+        if (msg.t === 'leave') {
+          handleLeave();
+          try { conn.close(); } catch (_) {}
+          return;
+        }
         if (msg.t === 'hello') {
           if (this.roster.length >= this.maxPlayers) {
             conn.send({ t: 'reject', reason: `Room is full (${this.maxPlayers}/${this.maxPlayers})` });
@@ -168,12 +199,6 @@ export class RoomNet {
         }
       });
 
-      const handleLeave = () => {
-        this.connections.delete(conn.peer);
-        this.roster = this.roster.filter(r => r.id !== conn.peer);
-        this.cb.onGuestLeave?.(conn.peer);
-        this._broadcastRoster();
-      };
       conn.on('close', handleLeave);
       conn.on('error', handleLeave);
     });
@@ -227,8 +252,11 @@ export class RoomNet {
       conn.on('data', (msg) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.t === 'reject') {
+          this.destroy(false);
           this.cb.onError?.(msg.reason || 'Could not join room.');
-          this.destroy();
+        } else if (msg.t === 'closed') {
+          this.destroy(false);
+          this.cb.onRoomClosed?.(msg.reason || 'Host ended the room.');
         } else if (msg.t === 'roster') {
           this.cityId = msg.cityId;
           this.maxPlayers = msg.maxPlayers || MAX_ROOM_PLAYERS;
@@ -254,8 +282,8 @@ export class RoomNet {
 
       const handleDisconnect = () => {
         if (this.role === 'guest') {
-          this.cb.onError?.('Host disconnected from the room.');
-          this.destroy();
+          this.destroy(false);
+          this.cb.onRoomClosed?.('Host disconnected from the room.');
         }
       };
       conn.on('close', handleDisconnect);
