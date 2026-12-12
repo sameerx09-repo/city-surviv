@@ -11,7 +11,7 @@ import { CITIES, CITY_ORDER } from './cities.js';
 import { CityWorld } from './world.js';
 import { getSprites } from './sprites.js';
 import { sound } from './audio.js';
-import { RoomNet, MAX_ROOM_PLAYERS } from './net.js';
+import { RoomNet, MAX_ROOM_PLAYERS, makePlayerTag } from './net.js';
 
 function clamp(v, min, max) { return v < min ? min : v > max ? max : v; }
 function lerp(a, b, t) { return a + (b - a) * t; }
@@ -104,6 +104,9 @@ class HyderabadGame {
     this.obsById = new Map();
     this.guestAliveCount = TOTAL_COMBATANTS;
     this.spectating = false;
+    this.spectateTargetId = null;
+    this.guestSpecInfo = null;
+    this.guestSpectateMap = new Map(); // host-side: guest peerId -> watched combatantId
 
     this.net = new RoomNet({
       onStatus: (msg) => this._setRoomStatus(msg, false),
@@ -112,6 +115,8 @@ class HyderabadGame {
         this._syncRoomUI();
         if (this.state === 'playing' && this.net.role === 'solo') {
           this.state = 'lobby';
+          this.spectating = false;
+          this.els.spectateBanner?.classList.add('hidden');
           this.els.hud.classList.add('hidden');
           this.els.gameover.classList.add('hidden');
           this.els.lobby.classList.remove('hidden');
@@ -120,7 +125,8 @@ class HyderabadGame {
       onRoomReady: (info) => {
         this._syncRoomUI();
         this._updateUrlRoom(info.roomCode, info.cityId);
-        this._setRoomStatus(`Room ${info.roomCode} ready! Share link with up to ${MAX_ROOM_PLAYERS - 1} friends.`, false);
+        const need = Math.max(0, (info.maxPlayers || 3) - 1);
+        this._setRoomStatus(`Room ${info.roomCode} ready! Waiting for ${need} more ${need === 1 ? 'member' : 'members'} (1/${info.maxPlayers}).`, false);
       },
       onRosterUpdate: (info) => {
         if (this.net.role === 'guest' && info.cityId && info.cityId !== this.selectedCityId) {
@@ -211,18 +217,31 @@ class HyderabadGame {
     this.els.roomCount.classList.toggle('hidden', !inRoom);
 
     if (inRoom) {
+      const cap = this.net.maxPlayers || MAX_ROOM_PLAYERS;
+      const count = this.net.roster.length;
+      const ready = count >= cap;
       this.els.roomCodeDisplay.textContent = `ROOM: ${this.net.roomCode}`;
-      this.els.roomCount.textContent = `${this.net.roster.length} / ${MAX_ROOM_PLAYERS}`;
+      this.els.roomCount.textContent = `${count} / ${cap}`;
       this.els.roomRoster.innerHTML = this.net.roster
-        .map(r => `<span class="roster-chip ${r.isHost ? 'host' : ''}">${r.isHost ? '★ ' : ''}${r.name}</span>`)
+        .map(r => `<span class="roster-chip ${r.isHost ? 'host' : ''}"><span class="roster-tag">[${r.tag || makePlayerTag(r.name)}]</span>${r.isHost ? '★ ' : ''}${r.name}</span>`)
         .join('');
 
       if (this.net.role === 'host') {
-        this.els.playBtn.disabled = false;
-        this.els.playBtn.textContent = `START MATCH (${this.net.roster.length} ${this.net.roster.length === 1 ? 'PLAYER' : 'FRIENDS'})`;
+        this.els.playBtn.disabled = !ready;
+        this.els.playBtn.textContent = ready
+          ? `START MATCH (${count}/${cap} READY)`
+          : `WAITING FOR MEMBERS (${count}/${cap})...`;
+        if (ready) {
+          this._setRoomStatus(`All ${cap} members joined! Click START MATCH to drop in.`, false);
+        } else {
+          const left = cap - count;
+          this._setRoomStatus(`Room ${this.net.roomCode}: waiting for ${left} more ${left === 1 ? 'member' : 'members'} to join (${count}/${cap}).`, false);
+        }
       } else {
         this.els.playBtn.disabled = true;
-        this.els.playBtn.textContent = 'WAITING FOR HOST TO START...';
+        this.els.playBtn.textContent = ready
+          ? `ALL ${cap} JOINED · WAITING FOR HOST...`
+          : `WAITING FOR MEMBERS (${count}/${cap})...`;
       }
     } else {
       this.els.playBtn.disabled = false;
@@ -392,9 +411,12 @@ class HyderabadGame {
       roomCount: document.getElementById('room-count-badge'),
       roomCodeDisplay: document.getElementById('room-code-display'),
       roomCodeInput: document.getElementById('room-code-input'),
+      roomSizeSelect: document.getElementById('room-size-select'),
       roomRoster: document.getElementById('room-roster'),
       roomStatus: document.getElementById('room-status-msg'),
-      spectateBanner: document.getElementById('spectate-banner')
+      spectateBanner: document.getElementById('spectate-banner'),
+      spectateText: document.getElementById('spectate-text'),
+      specNextBtn: document.getElementById('btn-spec-next')
     };
 
     if (IS_TOUCH_DEVICE) this.els.resBtn.textContent = 'Res: Eco';
@@ -403,8 +425,13 @@ class HyderabadGame {
     document.getElementById('btn-create-room').addEventListener('click', () => {
       sound.unlock();
       const name = (this.els.playerName.value || '').trim() || 'Host';
-      try { this.net.createRoom(name, this.selectedCityId, this.selectedDrop); }
+      const targetMembers = Number(this.els.roomSizeSelect?.value || 3);
+      try { this.net.createRoom(name, this.selectedCityId, this.selectedDrop, targetMembers); }
       catch (err) { this._setRoomStatus(err.message, true); }
+    });
+    this.els.specNextBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._cycleSpectateTarget();
     });
     document.getElementById('btn-join-room').addEventListener('click', () => {
       sound.unlock();
@@ -424,7 +451,8 @@ class HyderabadGame {
     });
     document.getElementById('btn-wa-share').addEventListener('click', () => {
       const url = this._getInviteUrl();
-      const txt = `Join my ${this.world.city.name} battle royale room (no signup, max 10 friends)! ${url}`;
+      const cap = this.net.maxPlayers || MAX_ROOM_PLAYERS;
+      const txt = `Join my ${this.world.city.name} battle royale room (${cap} members, no signup)! ${url}`;
       window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, '_blank');
     });
     document.getElementById('btn-leave-room').addEventListener('click', () => {
@@ -477,7 +505,7 @@ class HyderabadGame {
       this.startMatch();
     });
     this.els.playAgainBtn.addEventListener('click', () => {
-      if (this.net.role === 'guest') {
+      if (this.net.role === 'guest' || (this.net.role === 'host' && this.net.roster.length < this.net.maxPlayers)) {
         this.els.gameover.classList.add('hidden');
         this.els.hud.classList.add('hidden');
         this.els.lobby.classList.remove('hidden');
@@ -597,6 +625,11 @@ class HyderabadGame {
     window.addEventListener('keydown', (e) => {
       if (this.state !== 'playing') return;
       const k = e.key.toLowerCase();
+      if (this.spectating && (k === ' ' || k === 'arrowright')) {
+        e.preventDefault();
+        this._cycleSpectateTarget();
+        return;
+      }
       this.keys.add(k);
       if (k === '1') this._switchWeapon(this.player, 0);
       else if (k === '2') this._switchWeapon(this.player, 1);
@@ -737,9 +770,11 @@ class HyderabadGame {
     return {
       id: cfg.id,
       name: cfg.name,
+      tag: cfg.tag || makePlayerTag(cfg.name),
       isPlayer: !!cfg.isPlayer,
       isHuman: !!cfg.isHuman || !!cfg.isPlayer,
       peerId: cfg.peerId || null,
+      finalRank: null,
       x: cfg.x,
       y: cfg.y,
       angle: Math.random() * Math.PI * 2,
@@ -814,6 +849,13 @@ class HyderabadGame {
   }
 
   startMatch() {
+    // Strict Friend Room start gate: do NOT start until all required members have joined!
+    if (this.net.role === 'host' && this.net.roster.length < this.net.maxPlayers) {
+      this._setRoomStatus(`Cannot start yet: waiting for all ${this.net.maxPlayers} members (${this.net.roster.length}/${this.net.maxPlayers}).`, true);
+      this._syncRoomUI();
+      return;
+    }
+
     const seed = Math.floor(Math.random() * 999999) + 1;
     this.world = new CityWorld(this.selectedCityId, seed);
     this.world.lowResTerrain = this.lowRes;
@@ -828,11 +870,14 @@ class HyderabadGame {
     this.floatTexts = [];
     this.killfeed = [];
     this.remoteInputs.clear();
+    this.guestSpectateMap.clear();
     this.discoveredPois.clear();
     this.currentPoi = null;
     this.matchTime = 0;
     this.fullMapOpen = false;
     this.spectating = false;
+    this.spectateTargetId = null;
+    this.guestSpecInfo = null;
     this.shake = 0;
     this.els.spectateBanner?.classList.add('hidden');
 
@@ -852,15 +897,19 @@ class HyderabadGame {
     // Spawn Host Player with FISTS ONLY
     const pPos = this._safeSpawnPoint(this.selectedDrop.x, this.selectedDrop.y);
     const pName = (this.els.playerName.value || '').trim() || 'Player';
+    const hostRoster = this.net.roster.find(r => r.isHost);
+    const hostTag = hostRoster?.tag || makePlayerTag(pName);
     this.player = this._createCombatant({
-      id: 0, name: pName, isPlayer: true, isHuman: true, peerId: this.net.myId,
+      id: 0, name: pName, tag: hostTag, isPlayer: true, isHuman: true, peerId: this.net.myId,
       x: pPos.x, y: pPos.y, color: '#facc15'
     });
     this.combatants.push(this.player);
 
-    // Spawn Connected Friends (up to 9 guests -> max 10 real players!)
+    // Spawn Connected Friends (up to maxPlayers - 1 guests -> max 10 real players!)
     const friendColors = ['#38bdf8', '#f472b6', '#4ade80', '#fb923c', '#c084fc', '#2dd4bf', '#f87171', '#a3e635', '#e879f9'];
     const idMap = {};
+    const tagMap = {};
+    if (this.net.myId) tagMap[this.net.myId] = hostTag;
     let nextIdx = 1;
     if (this.net.role === 'host') {
       const guests = this.net.roster.filter(r => !r.isHost).slice(0, MAX_ROOM_PLAYERS - 1);
@@ -869,12 +918,14 @@ class HyderabadGame {
         const rawX = g.dropX || this.selectedDrop.x;
         const rawY = g.dropY || this.selectedDrop.y;
         const gPos = this._safeSpawnPoint(rawX + Math.cos(ang) * 78, rawY + Math.sin(ang) * 78);
+        const gTag = g.tag || makePlayerTag(g.name);
         const friend = this._createCombatant({
-          id: nextIdx, name: g.name, isPlayer: false, isHuman: true, peerId: g.id,
+          id: nextIdx, name: g.name, tag: gTag, isPlayer: false, isHuman: true, peerId: g.id,
           x: gPos.x, y: gPos.y, color: friendColors[idx % friendColors.length]
         });
         this.combatants.push(friend);
         idMap[g.id] = nextIdx;
+        tagMap[g.id] = gTag;
         nextIdx++;
       });
     }
@@ -911,7 +962,8 @@ class HyderabadGame {
         cityId: this.selectedCityId,
         seed,
         gameMode: this.gameMode,
-        idMap
+        idMap,
+        tagMap
       });
     }
 
@@ -950,13 +1002,18 @@ class HyderabadGame {
     this.matchTime = 0;
     this.fullMapOpen = false;
     this.spectating = false;
+    this.spectateTargetId = null;
+    this.guestSpecInfo = null;
     this.guestAliveCount = TOTAL_COMBATANTS;
     this.els.spectateBanner?.classList.add('hidden');
 
     const myCid = msg.idMap ? msg.idMap[this.net.myId] : 1;
+    const myName = (this.els.playerName.value || '').trim() || 'Friend';
+    const myTag = (msg.tagMap && msg.tagMap[this.net.myId]) || makePlayerTag(myName);
     this.player = this._createCombatant({
       id: myCid || 1,
-      name: (this.els.playerName.value || '').trim() || 'Friend',
+      name: myName,
+      tag: myTag,
       isPlayer: true, isHuman: true, peerId: this.net.myId,
       x: this.selectedDrop.x, y: this.selectedDrop.y, color: '#38bdf8'
     });
@@ -1453,38 +1510,58 @@ class HyderabadGame {
 
       const aliveList = this.combatants.filter(c => c.alive);
       const aliveHumans = aliveList.filter(c => c.isHuman);
+      victim.finalRank = aliveList.length + 1;
 
-      if (this.net.role === 'host' && victim.isHuman && !victim.isPlayer && victim.peerId) {
-        this.net.sendToGuest(victim.peerId, {
-          t: 'over',
-          victory: false,
-          rank: aliveList.length + 1,
-          kills: victim.kills,
-          damage: Math.round(victim.damageDealt),
-          time: this.matchTime,
-          winnerName: ''
-        });
-      }
-
-      if (victim.isPlayer) {
-        if (this.net.role === 'host' && aliveHumans.length > 0) {
-          // Keep hosting smoothly as Spectator so friends finish the match!
-          this.spectating = true;
-          this.els.spectateBanner?.classList.remove('hidden');
+      if (this.net.role === 'host') {
+        const matchOver = aliveList.length <= 1 || aliveHumans.length === 0;
+        if (matchOver) {
+          const champ = aliveList.length === 1 ? aliveList[0] : null;
+          const winnerLabel = champ ? (champ.isHuman ? `[${champ.tag}] ${champ.name}` : champ.name) : '';
+          for (const [peerId] of this.net.connections.entries()) {
+            const gc = this.combatants.find(c => c.peerId === peerId);
+            const gRank = gc ? (gc.alive ? 1 : (gc.finalRank || aliveList.length + 1)) : aliveList.length + 1;
+            this.net.sendToGuest(peerId, {
+              t: 'over',
+              victory: !!(champ && champ.peerId === peerId),
+              winnerId: champ?.peerId || null,
+              winnerName: winnerLabel,
+              rank: gRank,
+              kills: gc?.kills || 0,
+              damage: Math.round(gc?.damageDealt || 0),
+              time: this.matchTime
+            });
+          }
+          this.net.matchStarted = false;
+          this._endMatch(champ === this.player);
         } else {
+          // Automatically turn ANY killed friend (Host OR Guest) into a Spectator!
+          if (victim.isPlayer) {
+            this.spectating = true;
+            const preferred = (attacker && attacker.isHuman && attacker.alive) ? attacker : aliveHumans[0];
+            this.spectateTargetId = preferred ? preferred.id : null;
+            if (IS_TOUCH_DEVICE) this.els.touchLayer?.classList.add('hidden');
+            this._updateSpectateBanner();
+          } else if (victim.isHuman && victim.peerId) {
+            const preferred = (attacker && attacker.isHuman && attacker.alive) ? attacker : aliveHumans[0];
+            if (preferred) this.guestSpectateMap.set(victim.peerId, preferred.id);
+          }
+          // If Host or any Guest was spectating this victim, switch them cleanly to an alive friend
+          if (this.spectating && this.spectateTargetId === victim.id) {
+            this.spectateTargetId = aliveHumans[0]?.id ?? null;
+            this._updateSpectateBanner();
+          }
+          for (const [pid, tid] of this.guestSpectateMap.entries()) {
+            if (tid === victim.id && aliveHumans[0]) {
+              this.guestSpectateMap.set(pid, aliveHumans[0].id);
+            }
+          }
+        }
+      } else {
+        if (victim.isPlayer) {
           this._endMatch(false);
+        } else if (aliveList.length <= 1) {
+          this._endMatch(aliveList[0] === this.player);
         }
-      } else if (aliveList.length <= 1) {
-        const champ = aliveList[0];
-        if (this.net.role === 'host') {
-          this.net.broadcastOver({
-            victory: false,
-            winnerId: champ?.peerId || null,
-            winnerName: champ?.name || 'Survivor',
-            time: this.matchTime
-          });
-        }
-        this._endMatch(champ === this.player);
       }
       this._syncHUD();
     } else if (victim.isPlayer) {
@@ -1510,16 +1587,19 @@ class HyderabadGame {
 
   _endMatch(victory) {
     this.state = 'gameover';
+    this.spectating = false;
+    this.spectateTargetId = null;
+    this.els.spectateBanner?.classList.add('hidden');
     this.fullMapOpen = false;
     this.els.fullmap.classList.add('hidden');
     this.els.gameover.classList.remove('hidden');
 
     const aliveRemaining = this.combatants.filter(c => c.alive).length;
-    const rank = victory ? 1 : aliveRemaining + 1;
+    const rank = victory ? 1 : (this.player.finalRank || aliveRemaining + 1);
     const cityName = this.world.city.name;
     this.els.goTitle.textContent = victory ? `WINNER WINNER IN ${cityName.toUpperCase()}!` : `ELIMINATED IN ${cityName.toUpperCase()}`;
     this.els.goTitle.className = victory ? 'go-title victory' : 'go-title defeat';
-    this.els.goSub.textContent = victory ? `You conquered ${cityName}!` : `Solo Rank #${rank} of ${TOTAL_COMBATANTS}`;
+    this.els.goSub.textContent = victory ? `You conquered ${cityName}!` : `Rank #${rank} of ${TOTAL_COMBATANTS}`;
     this.els.goRank.textContent = `#${rank}`;
     this.els.goKills.textContent = String(this.player.kills);
     this.els.goDamage.textContent = String(Math.round(this.player.damageDealt));
@@ -2118,10 +2198,13 @@ class HyderabadGame {
 
     const targetZoom = (SCOPES[this.player?.activeScope || 1] || 1) * (w < 700 ? 0.78 : 1.0) * (this.player?.vehicle ? 0.84 : 1.0);
     this.cam.zoom = lerp(this.cam.zoom, targetZoom, 0.1);
-    const camTarget = (this.spectating && this.combatants.find(c => c.alive && c.isHuman)) || this.player;
+    const camTarget = this._getCameraTarget();
     if (camTarget) {
       this.cam.x = lerp(this.cam.x, camTarget.x, 0.18);
       this.cam.y = lerp(this.cam.y, camTarget.y, 0.18);
+    }
+    if (this.spectating && this.net.role === 'host') {
+      this._updateSpectateBanner();
     }
 
     const shakeX = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
@@ -2467,16 +2550,34 @@ class HyderabadGame {
       ctx.restore();
     }
 
-    // Real Friend Nameplate overhead (in Friend Rooms only — AI bots stay nameless!)
-    if (c.isHuman && !c.isPlayer) {
+    // Friend Room: ALWAYS show crisp 3-char name tag pill above EVERY human player (self + friends; bots stay nameless!)
+    const inFriendRoom = this.net.role === 'host' || this.net.role === 'guest';
+    if (inFriendRoom && c.isHuman) {
+      const tag = (c.tag || makePlayerTag(c.name)).slice(0, 3).toUpperCase();
+      const woundedFriend = !c.isPlayer && c.hp < c.maxHp;
+      const tagY = (c.isPlayer && c.action)
+        ? (c.y - c.radius - 36)
+        : woundedFriend
+          ? (c.y - c.radius - 24)
+          : (c.y - c.radius - 17);
       ctx.save();
-      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.font = '900 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'center';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
-      ctx.strokeText(c.name, c.x, c.y - c.radius - 13);
-      ctx.fillStyle = '#7dd3fc';
-      ctx.fillText(c.name, c.x, c.y - c.radius - 13);
+      ctx.textBaseline = 'middle';
+      const padX = 6;
+      const boxW = Math.max(30, ctx.measureText(tag).width + padX * 2);
+      const boxH = 16;
+      const bx = c.x - boxW / 2;
+      const by = tagY - boxH / 2;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.strokeStyle = c.isPlayer ? '#facc15' : (c.color || '#38bdf8');
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, boxW, boxH, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = c.isPlayer ? '#fde047' : '#f8fafc';
+      ctx.fillText(tag, c.x, tagY + 0.5);
       ctx.restore();
     }
 
@@ -2489,14 +2590,73 @@ class HyderabadGame {
     }
   }
 
+  _getCameraTarget() {
+    if (!this.spectating) return this.player;
+    if (this.net.role === 'guest') {
+      const liveMatch = this.spectateTargetId != null
+        ? this.combatants.find(c => c.id === this.spectateTargetId && c.alive)
+        : null;
+      if (liveMatch) return liveMatch;
+      if (this.guestSpecInfo) return this.guestSpecInfo;
+      return this.player;
+    }
+    const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
+    if (!aliveHumans.length) return this.player;
+    let target = aliveHumans.find(c => c.id === this.spectateTargetId);
+    if (!target) {
+      target = aliveHumans[0];
+      this.spectateTargetId = target.id;
+    }
+    return target;
+  }
+
+  _cycleSpectateTarget() {
+    if (!this.spectating) return;
+    if (this.net.role === 'guest') {
+      this._queueGuestAct({ k: 'specNext' });
+      return;
+    }
+    const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
+    if (aliveHumans.length < 2) return;
+    const curIdx = aliveHumans.findIndex(c => c.id === this.spectateTargetId);
+    const next = aliveHumans[(curIdx + 1) % aliveHumans.length];
+    this.spectateTargetId = next.id;
+    this._updateSpectateBanner();
+  }
+
+  _updateSpectateBanner() {
+    if (!this.els.spectateBanner) return;
+    if (!this.spectating) {
+      this.els.spectateBanner.classList.add('hidden');
+      return;
+    }
+    this.els.spectateBanner.classList.remove('hidden');
+    let tag = '---', hp = 0;
+    if (this.net.role === 'guest') {
+      tag = this.guestSpecInfo?.tag || '---';
+      hp = this.guestSpecInfo?.hp ?? 0;
+    } else {
+      const t = this._getCameraTarget();
+      if (t && t !== this.player) {
+        tag = t.tag || makePlayerTag(t.name);
+        hp = Math.ceil(t.hp);
+      }
+    }
+    if (this.els.spectateText) {
+      const suffix = this.net.role === 'host' ? ' · HOSTING' : '';
+      this.els.spectateText.textContent = `SPECTATING [${tag}] · ${hp} HP${suffix}`;
+    }
+  }
+
   _renderMaps() {
-    if (!this.player) return;
+    const viewPos = this._getCameraTarget();
+    if (!viewPos) return;
     const mc = this.minimapCanvas;
     const mctx = this.minimapCtx;
     const ms = mc.width;
     const span = 2800;
-    const sx = clamp((this.player.x - span / 2) / WORLD_SIZE * 1024, 0, 1024 - (span / WORLD_SIZE) * 1024);
-    const sy = clamp((this.player.y - span / 2) / WORLD_SIZE * 1024, 0, 1024 - (span / WORLD_SIZE) * 1024);
+    const sx = clamp((viewPos.x - span / 2) / WORLD_SIZE * 1024, 0, 1024 - (span / WORLD_SIZE) * 1024);
+    const sy = clamp((viewPos.y - span / 2) / WORLD_SIZE * 1024, 0, 1024 - (span / WORLD_SIZE) * 1024);
     const sw = (span / WORLD_SIZE) * 1024;
 
     mctx.clearRect(0, 0, ms, ms);
@@ -2520,10 +2680,10 @@ class HyderabadGame {
     mctx.restore();
 
     // Surviv.io Signature GREEN SAFE-ZONE TETHER LINE whenever outside the next safe circle!
-    const pm = toMini(this.player.x, this.player.y);
-    const dNext = dist(this.player.x, this.player.y, this.zone.nextX, this.zone.nextY);
+    const pm = toMini(viewPos.x, viewPos.y);
+    const dNext = dist(viewPos.x, viewPos.y, this.zone.nextX, this.zone.nextY);
     if (dNext > this.zone.nextRadius) {
-      const ang = Math.atan2(this.zone.nextY - this.player.y, this.zone.nextX - this.player.x);
+      const ang = Math.atan2(this.zone.nextY - viewPos.y, this.zone.nextX - viewPos.x);
       const edgeX = this.zone.nextX - Math.cos(ang) * this.zone.nextRadius;
       const edgeY = this.zone.nextY - Math.sin(ang) * this.zone.nextRadius;
       const em = toMini(edgeX, edgeY);
@@ -2532,7 +2692,7 @@ class HyderabadGame {
       mctx.beginPath(); mctx.moveTo(pm.x, pm.y); mctx.lineTo(em.x, em.y); mctx.stroke();
     }
 
-    mctx.fillStyle = '#facc15'; mctx.strokeStyle = '#0f172a'; mctx.lineWidth = 2;
+    mctx.fillStyle = this.spectating ? '#38bdf8' : '#facc15'; mctx.strokeStyle = '#0f172a'; mctx.lineWidth = 2;
     mctx.beginPath(); mctx.arc(pm.x, pm.y, 4.5, 0, Math.PI * 2); mctx.fill(); mctx.stroke();
 
     // Full Greater Hyderabad Map (`M` key)
@@ -2562,8 +2722,8 @@ class HyderabadGame {
       fctx.fillStyle = '#38bdf8'; fctx.strokeStyle = '#0f172a'; fctx.lineWidth = 2;
       fctx.beginPath(); fctx.arc(metro.x * s, metro.y * s, 5, 0, Math.PI * 2); fctx.fill(); fctx.stroke();
 
-      fctx.fillStyle = '#facc15'; fctx.strokeStyle = '#0f172a'; fctx.lineWidth = 2.5;
-      fctx.beginPath(); fctx.arc(this.player.x * s, this.player.y * s, 7, 0, Math.PI * 2); fctx.fill(); fctx.stroke();
+      fctx.fillStyle = this.spectating ? '#38bdf8' : '#facc15'; fctx.strokeStyle = '#0f172a'; fctx.lineWidth = 2.5;
+      fctx.beginPath(); fctx.arc(viewPos.x * s, viewPos.y * s, 7, 0, Math.PI * 2); fctx.fill(); fctx.stroke();
     }
   }
 
@@ -2571,9 +2731,29 @@ class HyderabadGame {
   _updateRemoteHumans(dt) {
     if (this.net.role !== 'host') return;
     for (const c of this.combatants) {
-      if (!c.isHuman || c.isPlayer || !c.alive || !c.peerId) continue;
-      this._updateCombatantActions(c, dt);
+      if (!c.isHuman || c.isPlayer || !c.peerId) continue;
       const inp = this.remoteInputs.get(c.peerId) || { mx: 0, my: 0, ang: c.angle, fire: false, acts: [] };
+
+      // Allow dead Guest spectators to cycle which alive friend they are watching!
+      if (!c.alive) {
+        if (inp.acts && inp.acts.length) {
+          const acts = inp.acts.splice(0, inp.acts.length);
+          for (const a of acts) {
+            if (a.k === 'specNext') {
+              const aliveHumans = this.combatants.filter(x => x.alive && x.isHuman);
+              if (aliveHumans.length > 0) {
+                const curId = this.guestSpectateMap.get(c.peerId);
+                const curIdx = aliveHumans.findIndex(x => x.id === curId);
+                const next = aliveHumans[(curIdx + 1) % aliveHumans.length];
+                this.guestSpectateMap.set(c.peerId, next.id);
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      this._updateCombatantActions(c, dt);
       let mx = clamp(inp.mx || 0, -1, 1);
       let my = clamp(inp.my || 0, -1, 1);
       const mLen = Math.hypot(mx, my);
@@ -2654,10 +2834,22 @@ class HyderabadGame {
       st: this.zone.state, tm: Math.round(this.zone.timer)
     };
 
+    const aliveHumans = this.combatants.filter(c => c.alive && c.isHuman);
+
     for (const [peerId] of this.net.connections.entries()) {
       const gc = this.combatants.find(c => c.peerId === peerId);
       if (!gc) continue;
-      const gx = gc.x, gy = gc.y;
+
+      // If Guest is dead, center AOI around their spectated alive friend!
+      let specTarget = null;
+      if (!gc.alive && aliveHumans.length > 0) {
+        const wantedId = this.guestSpectateMap.get(peerId);
+        specTarget = aliveHumans.find(h => h.id === wantedId) || aliveHumans[0];
+        this.guestSpectateMap.set(peerId, specTarget.id);
+      }
+
+      const gx = specTarget ? specTarget.x : gc.x;
+      const gy = specTarget ? specTarget.y : gc.y;
       const AOI = 1400;
 
       const chars = [];
@@ -2668,7 +2860,8 @@ class HyderabadGame {
         chars.push([
           c.id, Math.round(c.x), Math.round(c.y), Number(c.angle.toFixed(2)),
           Math.round(c.hp), c.color, w.id, c.vest, c.helmet, c.backpack,
-          c.isHuman ? 1 : 0, c.isHuman ? c.name : '', c.punchAnim > 0 ? c.punchHand : 0
+          c.isHuman ? 1 : 0, c.isHuman ? c.name : '', c.punchAnim > 0 ? c.punchHand : 0,
+          c.isHuman ? (c.tag || makePlayerTag(c.name)) : ''
         ]);
       }
 
@@ -2713,14 +2906,23 @@ class HyderabadGame {
         z: zonePack,
         kf,
         me: {
-          id: gc.id, x: Math.round(gc.x), y: Math.round(gc.y), ang: Number(gc.angle.toFixed(2)),
+          id: gc.id, tag: gc.tag || makePlayerTag(gc.name),
+          x: Math.round(gc.x), y: Math.round(gc.y), ang: Number(gc.angle.toFixed(2)),
           hp: Math.round(gc.hp), boost: Math.round(gc.boost), alive: gc.alive,
           kills: gc.kills, dmg: Math.round(gc.damageDealt),
           vest: gc.vest, helmet: gc.helmet, backpack: gc.backpack,
           slot: gc.activeSlot, slots: gc.slots, ammo: gc.ammo, items: gc.items,
           scopes: Array.from(gc.scopesUnlocked), asc: gc.activeScope,
           veh: gc.vehicle ? gc.vehicle.id : -1,
-          act: gc.action ? { type: gc.action.type, itemId: gc.action.itemId, timer: Number(gc.action.timer.toFixed(2)), duration: gc.action.duration } : null
+          act: gc.action ? { type: gc.action.type, itemId: gc.action.itemId, timer: Number(gc.action.timer.toFixed(2)), duration: gc.action.duration } : null,
+          spec: specTarget ? {
+            id: specTarget.id,
+            tag: specTarget.tag || makePlayerTag(specTarget.name),
+            name: specTarget.name,
+            x: Math.round(specTarget.x),
+            y: Math.round(specTarget.y),
+            hp: Math.round(specTarget.hp)
+          } : null
         },
         chars, obs, loots, vehs, bullets, grenades
       });
@@ -2780,6 +2982,7 @@ class HyderabadGame {
     if (m) {
       const p = this.player;
       p.id = m.id;
+      if (m.tag) p.tag = m.tag;
       p.x = lerp(p.x, m.x, 0.55);
       p.y = lerp(p.y, m.y, 0.55);
       p.hp = m.hp;
@@ -2798,19 +3001,34 @@ class HyderabadGame {
       p.activeScope = m.asc || 1;
       p.action = m.act;
       p.vehicle = m.veh >= 0 ? (this.world.vehicles.find(v => v.id === m.veh) || { id: m.veh }) : null;
+
+      // Auto-Spectator mode on Guest when killed while friends are still alive!
+      if (!p.alive && m.spec) {
+        this.spectating = true;
+        this.spectateTargetId = m.spec.id;
+        this.guestSpecInfo = m.spec;
+        if (IS_TOUCH_DEVICE) this.els.touchLayer?.classList.add('hidden');
+        this._updateSpectateBanner();
+      } else if (p.alive && this.spectating) {
+        this.spectating = false;
+        this.spectateTargetId = null;
+        this.guestSpecInfo = null;
+        this._updateSpectateBanner();
+      }
     }
 
     // Sync visible combatants (preserve smooth lerp for existing IDs)
     const prevMap = new Map(this.combatants.map(c => [c.id, c]));
     const nextCombatants = [];
     for (const row of s.chars || []) {
-      const [id, x, y, ang, hp, color, wid, vest, helmet, backpack, isHuman, name, punch] = row;
+      const [id, x, y, ang, hp, color, wid, vest, helmet, backpack, isHuman, name, punch, tag] = row;
       if (id === this.player.id) {
+        if (tag) this.player.tag = tag;
         nextCombatants.push(this.player);
         continue;
       }
       const prev = prevMap.get(id);
-      const c = prev || this._createCombatant({ id, name: name || 'Rival', isPlayer: false, isHuman: !!isHuman, x, y, color });
+      const c = prev || this._createCombatant({ id, name: name || 'Rival', tag: tag || makePlayerTag(name), isPlayer: false, isHuman: !!isHuman, x, y, color });
       c.x = prev ? lerp(prev.x, x, 0.5) : x;
       c.y = prev ? lerp(prev.y, y, 0.5) : y;
       c.angle = ang;
@@ -2822,6 +3040,7 @@ class HyderabadGame {
       c.backpack = backpack;
       c.isHuman = !!isHuman;
       if (name) c.name = name;
+      if (tag) c.tag = tag;
       c.slots[0] = wid !== 'fists' && wid !== 'frag' ? { id: wid, ammoInMag: 1 } : null;
       c.activeSlot = wid === 'fists' ? 2 : wid === 'frag' ? 3 : 0;
       c.punchAnim = punch ? 0.12 : 0;
@@ -2892,8 +3111,9 @@ class HyderabadGame {
   }
 
   _handleGuestEvent(ev) {
-    if (!this.player) return;
-    const d = ev.x !== undefined ? dist(this.player.x, this.player.y, ev.x, ev.y) : 0;
+    const ear = this._getCameraTarget() || this.player;
+    if (!ear) return;
+    const d = ev.x !== undefined ? dist(ear.x, ear.y, ev.x, ev.y) : 0;
     if (ev.k === 'shot') {
       sound.playShot(ev.wid, Math.max(0, 1 - d / 1200));
     } else if (ev.k === 'crate') {
@@ -2915,6 +3135,10 @@ class HyderabadGame {
   _handleGuestMatchOver(msg) {
     const won = msg.winnerId === this.net.myId;
     this.state = 'gameover';
+    this.spectating = false;
+    this.spectateTargetId = null;
+    this.guestSpecInfo = null;
+    this.els.spectateBanner?.classList.add('hidden');
     this.fullMapOpen = false;
     this.els.fullmap.classList.add('hidden');
     this.els.gameover.classList.remove('hidden');

@@ -2,8 +2,23 @@
 // Works 100% on Vercel Free — Host runs the authoritative simulation + AI bots,
 // Friends join directly via shareable URL (?room=XXXX&city=hyderabad).
 
+export const MIN_ROOM_PLAYERS = 2;
 export const MAX_ROOM_PLAYERS = 10;
 const PEER_PREFIX = 'citysurviv-v1-';
+
+export function makePlayerTag(rawName, usedTags = null) {
+  const cleaned = String(rawName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  let base = (cleaned.slice(0, 3) || 'PLR').padEnd(3, 'X').slice(0, 3);
+  if (cleaned.length > 0 && cleaned.length < 3) base = cleaned;
+  if (!usedTags || !usedTags.has(base)) return base;
+  const prefix = base.slice(0, 2);
+  const pool = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  for (const ch of pool) {
+    const cand = (prefix + ch).slice(0, 3);
+    if (!usedTags.has(cand)) return cand;
+  }
+  return base;
+}
 
 const ICE_CONFIG = {
   iceServers: [
@@ -31,7 +46,8 @@ export class RoomNet {
 
     // Host state
     this.connections = new Map(); // peerId -> DataConnection
-    this.roster = []; // [{ id, name, dropX, dropY, isHost }]
+    this.roster = []; // [{ id, name, tag, dropX, dropY, isHost }]
+    this.maxPlayers = 3;
     this.matchStarted = false;
 
     // Guest state
@@ -60,10 +76,11 @@ export class RoomNet {
     this.role = 'solo';
     this.roomCode = null;
     this.roster = [];
+    this.maxPlayers = 3;
     this.matchStarted = false;
   }
 
-  createRoom(hostName, cityId, dropPos) {
+  createRoom(hostName, cityId, dropPos, targetMembers = 3) {
     this._ensurePeerLib();
     this.destroy();
 
@@ -71,10 +88,11 @@ export class RoomNet {
     this.roomCode = randomCode();
     this.cityId = cityId;
     this.myName = hostName || 'Host';
+    this.maxPlayers = Math.max(MIN_ROOM_PLAYERS, Math.min(MAX_ROOM_PLAYERS, Math.round(Number(targetMembers) || 3)));
     this.matchStarted = false;
 
     const peerId = `${PEER_PREFIX}${this.roomCode}`;
-    this.cb.onStatus?.('Creating room...');
+    this.cb.onStatus?.(`Creating ${this.maxPlayers}-member room...`);
 
     this.peer = new window.Peer(peerId, { config: ICE_CONFIG, debug: 0 });
 
@@ -83,6 +101,7 @@ export class RoomNet {
       this.roster = [{
         id,
         name: this.myName,
+        tag: makePlayerTag(this.myName),
         dropX: dropPos.x,
         dropY: dropPos.y,
         isHost: true
@@ -91,15 +110,16 @@ export class RoomNet {
         role: 'host',
         roomCode: this.roomCode,
         cityId: this.cityId,
+        maxPlayers: this.maxPlayers,
         roster: this.roster
       });
     });
 
     this.peer.on('connection', (conn) => {
       conn.on('open', () => {
-        // Enforce strict max 10 players & lobby-only joins
-        if (this.roster.length >= MAX_ROOM_PLAYERS) {
-          conn.send({ t: 'reject', reason: `Room is full (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS})` });
+        // Enforce chosen room member limit (max 10) & lobby-only joins
+        if (this.roster.length >= this.maxPlayers) {
+          conn.send({ t: 'reject', reason: `Room is full (${this.maxPlayers}/${this.maxPlayers})` });
           setTimeout(() => conn.close(), 250);
           return;
         }
@@ -114,22 +134,27 @@ export class RoomNet {
       conn.on('data', (msg) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.t === 'hello') {
-          if (this.roster.length >= MAX_ROOM_PLAYERS) {
-            conn.send({ t: 'reject', reason: `Room is full (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS})` });
+          if (this.roster.length >= this.maxPlayers) {
+            conn.send({ t: 'reject', reason: `Room is full (${this.maxPlayers}/${this.maxPlayers})` });
             setTimeout(() => conn.close(), 250);
             return;
           }
           const existing = this.roster.find(r => r.id === conn.peer);
+          const cleanName = String(msg.name || 'Friend').slice(0, 16);
+          const usedTags = new Set(this.roster.filter(r => r.id !== conn.peer).map(r => r.tag));
+          const tag = makePlayerTag(cleanName, usedTags);
           if (!existing) {
             this.roster.push({
               id: conn.peer,
-              name: String(msg.name || 'Friend').slice(0, 16),
+              name: cleanName,
+              tag,
               dropX: Number(msg.dropX) || 4160,
               dropY: Number(msg.dropY) || 5760,
               isHost: false
             });
           } else {
-            existing.name = String(msg.name || 'Friend').slice(0, 16);
+            existing.name = cleanName;
+            existing.tag = tag;
           }
           this._broadcastRoster();
         } else if (msg.t === 'drop') {
@@ -206,10 +231,12 @@ export class RoomNet {
           this.destroy();
         } else if (msg.t === 'roster') {
           this.cityId = msg.cityId;
+          this.maxPlayers = msg.maxPlayers || MAX_ROOM_PLAYERS;
           this.roster = msg.roster || [];
           this.cb.onRosterUpdate?.({
             roomCode: this.roomCode,
             cityId: this.cityId,
+            maxPlayers: this.maxPlayers,
             roster: this.roster
           });
         } else if (msg.t === 'start') {
@@ -260,13 +287,14 @@ export class RoomNet {
 
   _broadcastRoster() {
     if (this.role !== 'host') return;
-    const payload = { t: 'roster', cityId: this.cityId, roster: this.roster };
+    const payload = { t: 'roster', cityId: this.cityId, maxPlayers: this.maxPlayers, roster: this.roster };
     for (const conn of this.connections.values()) {
       if (conn.open) conn.send(payload);
     }
     this.cb.onRosterUpdate?.({
       roomCode: this.roomCode,
       cityId: this.cityId,
+      maxPlayers: this.maxPlayers,
       roster: this.roster
     });
   }

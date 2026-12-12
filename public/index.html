@@ -68,7 +68,20 @@
           </div>
 
           <div id="room-idle-controls" class="room-idle-row">
-            <button id="btn-create-room" class="btn-room-create">Create Friend Room</button>
+            <div class="room-create-group">
+              <select id="room-size-select" class="room-size-select" title="Required members to start (2–10)">
+                <option value="2">2 Members</option>
+                <option value="3" selected>3 Members</option>
+                <option value="4">4 Members</option>
+                <option value="5">5 Members</option>
+                <option value="6">6 Members</option>
+                <option value="7">7 Members</option>
+                <option value="8">8 Members</option>
+                <option value="9">9 Members</option>
+                <option value="10">10 Members</option>
+              </select>
+              <button id="btn-create-room" class="btn-room-create">Create Room</button>
+            </div>
             <div class="room-join-inline">
               <input id="room-code-input" type="text" maxlength="8" placeholder="Code" />
               <button id="btn-join-room" class="btn-room-join">Join</button>
@@ -130,7 +143,10 @@
         <div id="poi-banner-title" class="poi-banner-title">CHARMINAR</div>
         <div id="poi-banner-sub" class="poi-banner-sub">Laad Bazaar · Nimrah Café</div>
       </div>
-      <div id="spectate-banner" class="spectate-banner hidden">SPECTATING FRIENDS · HOSTING MATCH</div>
+      <div id="spectate-banner" class="spectate-banner hidden">
+        <span id="spectate-text">SPECTATING FRIENDS</span>
+        <button id="btn-spec-next" class="btn-spec-next">Next Friend ▸</button>
+      </div>
     </div>
 
     <!-- Top-Right: Alive / Kills, Settings & Killfeed -->
