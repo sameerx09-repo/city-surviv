@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { recordHeartbeat, getLiveCityCounts } = require('./api/_cityStore');
+const { resolveIceConfig } = require('./api/ice');
 
 const PORT = process.env.PORT || 8088;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -34,6 +35,13 @@ async function requestHandler(req, res) {
     const cities = await getLiveCityCounts();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ cities }));
+    return;
+  }
+
+  if (urlPath === '/api/ice') {
+    const cfg = await resolveIceConfig();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(cfg));
     return;
   }
 

@@ -212,6 +212,7 @@ class HyderabadGame {
     this.grenades = [];
     this.particles = [];
     this.killfeed = [];
+    this._renderKillfeed();
     this.player = null;
 
     this.els.spectateBanner?.classList.add('hidden');
@@ -940,6 +941,7 @@ class HyderabadGame {
     this.skulls = [];
     this.floatTexts = [];
     this.killfeed = [];
+    this._renderKillfeed();
     this.remoteInputs.clear();
     this.guestSpectateMap.clear();
     this.squadMates = [];
@@ -985,11 +987,13 @@ class HyderabadGame {
     if (this.net.myId) tagMap[this.net.myId] = hostTag;
     let nextIdx = 1;
     if (this.net.role === 'host') {
+      const isSquad = this._isSquadMode();
       const guests = this.net.roster.filter(r => !r.isHost).slice(0, MAX_ROOM_PLAYERS - 1);
       guests.forEach((g, idx) => {
         const ang = ((idx + 1) / (guests.length + 1)) * Math.PI * 2 + 0.4;
-        const rawX = g.dropX || this.selectedDrop.x;
-        const rawY = g.dropY || this.selectedDrop.y;
+        // In Squad Co-op, ALWAYS drop the entire friend squad together around the Host's chosen landmark!
+        const rawX = isSquad ? pPos.x : (g.dropX || this.selectedDrop.x);
+        const rawY = isSquad ? pPos.y : (g.dropY || this.selectedDrop.y);
         const gPos = this._safeSpawnPoint(rawX + Math.cos(ang) * 78, rawY + Math.sin(ang) * 78);
         const gTag = g.tag || makePlayerTag(g.name);
         const friend = this._createCombatant({
@@ -1036,6 +1040,7 @@ class HyderabadGame {
         seed,
         gameMode: this.gameMode,
         roomMode: this.roomMode,
+        hostDrop: { x: Math.round(pPos.x), y: Math.round(pPos.y) },
         idMap,
         tagMap
       });
@@ -1072,6 +1077,7 @@ class HyderabadGame {
     this.skulls = [];
     this.floatTexts = [];
     this.killfeed = [];
+    this._renderKillfeed();
     this.pendingGuestActs = [];
     this.discoveredPois.clear();
     this.currentPoi = null;
@@ -1086,12 +1092,14 @@ class HyderabadGame {
     const myCid = msg.idMap ? msg.idMap[this.net.myId] : 1;
     const myName = (this.els.playerName.value || '').trim() || 'Friend';
     const myTag = (msg.tagMap && msg.tagMap[this.net.myId]) || makePlayerTag(myName);
+    const initX = (this.roomMode === 'squad' && msg.hostDrop) ? msg.hostDrop.x : this.selectedDrop.x;
+    const initY = (this.roomMode === 'squad' && msg.hostDrop) ? msg.hostDrop.y : this.selectedDrop.y;
     this.player = this._createCombatant({
       id: myCid || 1,
       name: myName,
       tag: myTag,
       isPlayer: true, isHuman: true, peerId: this.net.myId,
-      x: this.selectedDrop.x, y: this.selectedDrop.y, color: '#38bdf8'
+      x: initX, y: initY, color: '#38bdf8'
     });
     this.combatants = [this.player];
     this.cam.x = this.player.x;
