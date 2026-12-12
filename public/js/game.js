@@ -8,7 +8,7 @@ import {
   CONSUMABLES, SCOPES, ZONE_PHASES, BOT_NAMES, TOTAL_COMBATANTS, IS_TOUCH_DEVICE
 } from './config.js';
 import { CITIES, CITY_ORDER } from './cities.js';
-import { CityWorld } from './world.js';
+import { CityWorld, registerOsmMap } from './world.js';
 import { getSprites } from './sprites.js';
 import { sound } from './audio.js';
 import { RoomNet, MAX_ROOM_PLAYERS, makePlayerTag } from './net.js';
@@ -180,9 +180,22 @@ class HyderabadGame {
     this._assignRandomPlayerName();
     this._selectCity('hyderabad', false);
     this._checkUrlInvite();
+    this._loadOsmMaps();
     this._pollCityStats();
     setInterval(() => this._pollCityStats(), 5000);
     requestAnimationFrame((t) => this._loop(t));
+  }
+
+  async _loadOsmMaps() {
+    try {
+      const res = await fetch('/maps/hyderabad-osm.json', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      registerOsmMap('hyderabad', data);
+      if (this.state === 'lobby' && this.selectedCityId === 'hyderabad') {
+        this._selectCity('hyderabad', true);
+      }
+    } catch (_) {}
   }
 
   _assignRandomPlayerName() {
@@ -452,6 +465,8 @@ class HyderabadGame {
       this.world.lowResTerrain = this.lowRes;
     }
     const city = this.world.city;
+    const pois = this.world.pois;
+    const quickPois = this.world.quickPois || city.quickPois;
 
     // Highlight active city button
     document.querySelectorAll('.city-btn').forEach(btn => {
@@ -459,15 +474,16 @@ class HyderabadGame {
     });
 
     // Update lobby text & map picker title
-    if (this.els.cityTagline) this.els.cityTagline.textContent = `${city.name.toUpperCase()} · ${city.pois.length} LANDMARKS · 48 COMBATANTS`;
+    const osmBadge = this.world.osm ? ' · REAL OSM MAP' : '';
+    if (this.els.cityTagline) this.els.cityTagline.textContent = `${city.name.toUpperCase()}${osmBadge} · ${pois.length} LANDMARKS · 48 COMBATANTS`;
     if (this.els.mapPickerHeader) this.els.mapPickerHeader.textContent = `Click Anywhere on ${city.name} to Drop`;
     if (this.els.playBtn) this.els.playBtn.textContent = `DROP INTO ${city.name.toUpperCase()}`;
     if (this.els.fullMapTitle) this.els.fullMapTitle.textContent = `${city.name.toUpperCase()} — LIVE TACTICAL MAP (Blue Dot = ${city.transitName})`;
 
     // Rebuild Quick Drop Hotspot buttons for this city
     if (this.els.quickPoiGrid) {
-      this.els.quickPoiGrid.innerHTML = city.quickPois.map(pid => {
-        const poi = city.pois.find(p => p.id === pid);
+      this.els.quickPoiGrid.innerHTML = quickPois.map(pid => {
+        const poi = pois.find(p => p.id === pid);
         return poi ? `<button class="quick-poi-btn" data-poi="${poi.id}">${poi.name}</button>` : '';
       }).join('');
       this.els.quickPoiGrid.querySelectorAll('.quick-poi-btn').forEach(btn => {
@@ -484,7 +500,7 @@ class HyderabadGame {
     }
 
     // Default drop point to city's flagship landmark
-    const defPoi = city.pois.find(p => p.id === city.defaultDropPoi) || city.pois[0];
+    const defPoi = pois.find(p => p.id === city.defaultDropPoi) || pois[0];
     this.selectedDrop = { x: defPoi.x + 135, y: defPoi.y + 135, poiName: defPoi.name };
     this.els.dropLabel.textContent = `Drop Point: ${defPoi.name} (${defPoi.sub})`;
     this.cam.x = defPoi.x;
@@ -1041,8 +1057,8 @@ class HyderabadGame {
   _safeSpawnPoint(x, y) {
     let sx = clamp(x, 220, WORLD_SIZE - 220);
     let sy = clamp(y, 220, WORLD_SIZE - 220);
-    for (let attempt = 0; attempt < 25; attempt++) {
-      if (!this.world.isWater(sx, sy)) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (!this.world.isWater(sx, sy) && !this.world.isInsideWall(sx, sy, 26)) {
         const obs = this.world.queryObstacles(sx, sy, 140);
         const blocked = obs.some(o => dist(sx, sy, o.x, o.y) < o.radius + 34);
         if (!blocked) return { x: sx, y: sy };
@@ -1052,7 +1068,7 @@ class HyderabadGame {
       sx = clamp(x + Math.cos(a) * d, 220, WORLD_SIZE - 220);
       sy = clamp(y + Math.sin(a) * d, 220, WORLD_SIZE - 220);
     }
-    return { x: 4160, y: 5820 };
+    return { x: sx, y: sy };
   }
 
   _indexWorldObstacles() {
@@ -1571,8 +1587,9 @@ class HyderabadGame {
     }
 
     this.particles.push({
-      x: muzzleX, y: muzzleY, vx: 0, vy: 0,
-      life: 0.06, maxLife: 0.06, size: w.id === 'shotgun' ? 14 : 9, color: '#fb923c'
+      kind: 'muzzle',
+      x: muzzleX, y: muzzleY, vx: 0, vy: 0, angle: c.angle,
+      life: 0.075, maxLife: 0.075, size: w.id === 'shotgun' ? 18 : 13, color: '#fde047'
     });
 
     const distP = this.player ? dist(c.x, c.y, this.player.x, this.player.y) : 9999;
@@ -1923,6 +1940,36 @@ class HyderabadGame {
         const push = minD - d;
         entity.x += ((entity.x - o.x) / d) * push;
         entity.y += ((entity.y - o.y) / d) * push;
+      }
+    }
+
+    // Smooth circle-vs-AABB sliding along Option C stylized building walls!
+    const walls = this.world.queryWalls(entity.x, entity.y, entity.radius + 40);
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const cx = clamp(entity.x, w.x, w.x + w.w);
+      const cy = clamp(entity.y, w.y, w.y + w.h);
+      const dxW = entity.x - cx;
+      const dyW = entity.y - cy;
+      const d2 = dxW * dxW + dyW * dyW;
+      if (d2 < entity.radius * entity.radius) {
+        if (d2 > 0.0001) {
+          const d = Math.sqrt(d2);
+          const push = entity.radius - d;
+          entity.x += (dxW / d) * push;
+          entity.y += (dyW / d) * push;
+        } else {
+          // Center inside wall: push out nearest edge
+          const leftPen = entity.x - w.x;
+          const rightPen = w.x + w.w - entity.x;
+          const topPen = entity.y - w.y;
+          const botPen = w.y + w.h - entity.y;
+          const m = Math.min(leftPen, rightPen, topPen, botPen);
+          if (m === leftPen) entity.x = w.x - entity.radius;
+          else if (m === rightPen) entity.x = w.x + w.w + entity.radius;
+          else if (m === topPen) entity.y = w.y - entity.radius;
+          else entity.y = w.y + w.h + entity.radius;
+        }
       }
     }
   }
@@ -2278,6 +2325,22 @@ class HyderabadGame {
         }
       }
 
+      // Bounce off Option C building walls!
+      const gWalls = this.world.queryWalls(g.x, g.y, 24);
+      for (const w of gWalls) {
+        const cx = clamp(g.x, w.x, w.x + w.w);
+        const cy = clamp(g.y, w.y, w.y + w.h);
+        const dxW = g.x - cx, dyW = g.y - cy;
+        const d = Math.hypot(dxW, dyW);
+        if (d < 8 && d > 0.001) {
+          const nx = dxW / d, ny = dyW / d;
+          g.x = cx + nx * 9; g.y = cy + ny * 9;
+          const dot = g.vx * nx + g.vy * ny;
+          g.vx = (g.vx - 2 * dot * nx) * 0.55;
+          g.vy = (g.vy - 2 * dot * ny) * 0.55;
+        }
+      }
+
       g.fuse -= dt;
       if (g.fuse <= 0) {
         this._explode(g.x, g.y, WEAPONS.frag.radius, WEAPONS.frag.damage, g.owner, 'Mirchi Frag');
@@ -2300,6 +2363,26 @@ class HyderabadGame {
       }
 
       let hit = false;
+      // Stop bullets on stylized building walls with crisp golden-white impact sparks!
+      const bWalls = this.world.queryWalls(b.x, b.y, 24);
+      for (let wi = 0; wi < bWalls.length; wi++) {
+        const w = bWalls[wi];
+        if (b.x >= w.x && b.x <= w.x + w.w && b.y >= w.y && b.y <= w.y + w.h) {
+          for (let sp = 0; sp < 6; sp++) {
+            const a = Math.random() * Math.PI * 2;
+            const spd = 75 + Math.random() * 120;
+            this.particles.push({
+              x: b.x, y: b.y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+              life: 0.24, maxLife: 0.24, size: sp < 3 ? 3.2 : 2.2,
+              color: sp < 3 ? '#fde047' : '#e2e8f0'
+            });
+          }
+          hit = true;
+          break;
+        }
+      }
+      if (hit) { this.bullets.splice(i, 1); continue; }
+
       const obs = this.world.queryObstacles(b.x, b.y, 130);
       for (const o of obs) {
         if (dist(b.x, b.y, o.x, o.y) < o.radius) {
@@ -2507,7 +2590,8 @@ class HyderabadGame {
       this.canvas.width = cw; this.canvas.height = ch;
     }
 
-    const targetZoom = (SCOPES[this.player?.activeScope || 1] || 1) * (w < 700 ? 0.78 : 1.0) * (this.player?.vehicle ? 0.84 : 1.0);
+    const baseZoom = (SCOPES[this.player?.activeScope || 1] || 1) * (w < 700 ? 0.86 : 1.16) * (this.player?.vehicle ? 0.84 : 1.0);
+    const targetZoom = baseZoom;
     this.cam.zoom = lerp(this.cam.zoom, targetZoom, 0.1);
     const camTarget = this._getCameraTarget();
     if (camTarget) {
@@ -2548,7 +2632,8 @@ class HyderabadGame {
 
     for (let cx = minCX; cx <= maxCX; cx++) {
       for (let cy = minCY; cy <= maxCY; cy++) {
-        ctx.drawImage(this.world.getTerrainChunk(cx, cy), cx * CHUNK_SIZE, cy * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE);
+        // +1px overlap eliminates sub-pixel hairline seams at fractional camera zoom!
+        ctx.drawImage(this.world.getTerrainChunk(cx, cy), cx * CHUNK_SIZE, cy * CHUNK_SIZE, CHUNK_SIZE + 1, CHUNK_SIZE + 1);
       }
     }
 
@@ -2638,20 +2723,49 @@ class HyderabadGame {
       ctx.beginPath(); ctx.arc(g.x, g.y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
 
-    // 5. Bullets & Tracers
+    // 5. Tapered Glowing Bullet Tracers (matches Option C crisp firefight look!)
     ctx.lineCap = 'round';
     for (const b of this.bullets) {
       if (b.x < left || b.x > right || b.y < top || b.y > bottom) continue;
-      ctx.strokeStyle = b.color;
-      ctx.lineWidth = 3.2;
-      ctx.beginPath(); ctx.moveTo(b.prevX, b.prevY); ctx.lineTo(b.x, b.y); ctx.stroke();
+      const dx = b.x - b.prevX, dy = b.y - b.prevY;
+      const segLen = Math.hypot(dx, dy) || 1;
+      const trail = Math.min(54, segLen * 2.2);
+      const tx = b.x - (dx / segLen) * trail;
+      const ty = b.y - (dy / segLen) * trail;
+      // Soft outer glow
+      ctx.strokeStyle = b.color === '#67e8f9' ? 'rgba(103, 232, 249, 0.35)' : 'rgba(250, 204, 21, 0.38)';
+      ctx.lineWidth = 6.5;
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(b.x, b.y); ctx.stroke();
+      // Bright crisp inner core
+      ctx.strokeStyle = '#fef9c3';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(tx + (dx / segLen) * trail * 0.35, ty + (dy / segLen) * trail * 0.35); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
 
-    // 6. Particles & Floating Text
+    // 6. Particles, Starburst Muzzle Flashes & Floating Text
     for (const pt of this.particles) {
       ctx.globalAlpha = clamp(pt.life / pt.maxLife, 0, 1);
-      ctx.fillStyle = pt.color;
-      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2); ctx.fill();
+      if (pt.kind === 'muzzle') {
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.angle || 0);
+        // 5-point bright yellow-white starburst muzzle flash (matches mockup!)
+        ctx.fillStyle = '#fb923c';
+        ctx.beginPath();
+        for (let k = 0; k < 10; k++) {
+          const a = (k / 10) * Math.PI * 2;
+          const r = k % 2 === 0 ? pt.size : pt.size * 0.36;
+          if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#fef9c3';
+        ctx.beginPath(); ctx.arc(2, 0, pt.size * 0.36, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2); ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
 
@@ -2886,11 +3000,22 @@ class HyderabadGame {
       ctx.stroke();
     }
 
-    // Gun barrel or Mirchi Frag in hand
+    // Detailed Multi-Part Rifle / Gun Silhouette or Mirchi Frag in hand
     if (!w.melee && !w.throwable) {
-      ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#020617'; ctx.lineWidth = 2;
-      ctx.fillRect(8, -w.barrelW / 2, w.barrelLen, w.barrelW);
-      ctx.strokeRect(8, -w.barrelW / 2, w.barrelLen, w.barrelW);
+      ctx.fillStyle = '#27303a'; ctx.strokeStyle = '#090d12'; ctx.lineWidth = 1.9;
+      // Stock + main receiver body
+      ctx.fillRect(6, -w.barrelW * 0.62, Math.min(20, w.barrelLen * 0.62), w.barrelW * 1.24);
+      ctx.strokeRect(6, -w.barrelW * 0.62, Math.min(20, w.barrelLen * 0.62), w.barrelW * 1.24);
+      // Angled curved magazine (for AR/SMG/LMG)
+      if (w.barrelLen >= 22) {
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(15, w.barrelW * 0.45, 5, 7);
+        ctx.strokeRect(15, w.barrelW * 0.45, 5, 7);
+      }
+      // Forward barrel + muzzle brake tip
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(14, -w.barrelW * 0.36, w.barrelLen - 4, w.barrelW * 0.72);
+      ctx.strokeRect(14, -w.barrelW * 0.36, w.barrelLen - 4, w.barrelW * 0.72);
     } else if (w.throwable) {
       ctx.fillStyle = '#dc2626'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(17, 7, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -3686,8 +3811,10 @@ class HyderabadGame {
       }
     } else if (this.state === 'lobby') {
       this.world.updateMetro(dt);
-      this.cam.x = 4020 + Math.cos(now * 0.00018) * 650;
-      this.cam.y = 4450 + Math.sin(now * 0.00018) * 750;
+      const cx = this.world.osm ? 5650 : 4020;
+      const cy = this.world.osm ? 3150 : 4450;
+      this.cam.x = cx + Math.cos(now * 0.00018) * 650;
+      this.cam.y = cy + Math.sin(now * 0.00018) * 650;
       this.cam.zoom = 0.72;
       this._renderWorld();
     } else {

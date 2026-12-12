@@ -1284,7 +1284,9 @@ html, body {
     font-size: 11px;
   }
   .poi-banner {
+    margin-top: 74px;
     padding: 4px 10px;
+    max-width: 78vw;
   }
   .poi-banner-title { font-size: 12px; }
   .poi-banner-sub { font-size: 10px; }

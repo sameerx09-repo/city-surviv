@@ -866,144 +866,215 @@ function buildBazaarStall(awningColor, eng, tel) {
   return { canvas: c, anchorX: cx, anchorY: cy };
 }
 
-// Yellow-and-green Indian Auto-Rickshaw (faces RIGHT along +X for rotation!)
+// Mockup-Grade Indian Auto-Rickshaw (faces RIGHT along +X)
 function buildAuto(damaged = false) {
-  const { c, ctx } = makeCanvas(96, 64);
-  const cx = 48, cy = 32;
+  const { c, ctx } = makeCanvas(104, 70);
+  const cx = 52, cy = 35;
 
-  // Shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.26)';
-  roundRect(ctx, cx - 32, cy - 18, 68, 42, 12);
+  // Soft contact shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+  roundRect(ctx, cx - 34, cy - 19, 72, 44, 15);
   ctx.fill();
 
-  // Green lower body skirt
+  // Green lower chassis skirt with tapered rounded nose
   ctx.fillStyle = damaged ? '#3f4f3c' : '#15803d';
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 2.6;
-  roundRect(ctx, cx - 34, cy - 20, 68, 40, 11);
+  ctx.strokeStyle = '#1e242c';
+  ctx.lineWidth = 2.8;
+  roundRect(ctx, cx - 36, cy - 21, 72, 42, 14);
   ctx.fill();
   ctx.stroke();
 
-  // Iconic bright yellow canopy roof
-  ctx.fillStyle = damaged ? '#a16207' : '#facc15';
-  roundRect(ctx, cx - 30, cy - 16, 44, 32, 8);
+  // Shaded bright yellow curved canopy roof
+  const gRoof = ctx.createLinearGradient(cx - 32, cy - 18, cx + 18, cy + 18);
+  gRoof.addColorStop(0, damaged ? '#b45309' : '#fde047');
+  gRoof.addColorStop(1, damaged ? '#78350f' : '#eab308');
+  ctx.fillStyle = gRoof;
+  roundRect(ctx, cx - 32, cy - 17, 48, 34, 10);
   ctx.fill();
   ctx.stroke();
 
-  // Front windshield glass
-  ctx.fillStyle = '#bae6fd';
-  roundRect(ctx, cx + 12, cy - 13, 10, 26, 4);
-  ctx.fill();
+  // Subtle roof rib crease
+  ctx.strokeStyle = 'rgba(120, 53, 15, 0.35)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(cx - 12, cy - 15); ctx.lineTo(cx - 12, cy + 15);
   ctx.stroke();
 
-  // Front headlight
+  // Curved dark-tinted windshield glass with specular highlight
+  ctx.fillStyle = '#334155';
+  ctx.strokeStyle = '#1e242c';
+  ctx.lineWidth = 2.2;
+  roundRect(ctx, cx + 15, cy - 14, 12, 28, 5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(186, 230, 253, 0.45)';
+  roundRect(ctx, cx + 17, cy - 11, 4, 22, 2);
+  ctx.fill();
+
+  // Front yellow fender & crisp headlight
   ctx.fillStyle = '#fef9c3';
   ctx.beginPath();
-  ctx.arc(cx + 32, cy, 4.5, 0, Math.PI * 2);
+  ctx.arc(cx + 33, cy, 4.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
   return { canvas: c, anchorX: cx, anchorY: cy };
 }
 
-// Red-and-cream TSRTC City Bus (faces RIGHT along +X)
+// Mockup-Grade Red-and-White TSRTC City Bus (faces RIGHT along +X)
 function buildBus() {
-  const { c, ctx } = makeCanvas(168, 84);
-  const cx = 84, cy = 42;
+  const { c, ctx } = makeCanvas(186, 92);
+  const cx = 93, cy = 46;
 
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
-  roundRect(ctx, cx - 70, cy - 24, 146, 56, 10);
+  // Soft cast shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.3)';
+  roundRect(ctx, cx - 78, cy - 25, 160, 60, 11);
   ctx.fill();
 
-  // Red TSRTC lower trim
-  ctx.fillStyle = '#b91c1c';
-  ctx.strokeStyle = '#111827';
+  // Crisp crimson TSRTC lower body frame
+  ctx.fillStyle = '#c83232';
+  ctx.strokeStyle = '#1e242c';
   ctx.lineWidth = 3;
-  roundRect(ctx, cx - 72, cy - 28, 144, 56, 10);
+  roundRect(ctx, cx - 80, cy - 30, 160, 60, 10);
   ctx.fill();
   ctx.stroke();
 
-  // Cream roof
-  ctx.fillStyle = '#fef3c7';
-  roundRect(ctx, cx - 64, cy - 22, 124, 44, 6);
+  // Clean shaded white-cream roof deck
+  const gRoof = ctx.createLinearGradient(cx - 72, cy - 24, cx + 72, cy + 24);
+  gRoof.addColorStop(0, '#f8fafc');
+  gRoof.addColorStop(1, '#e2e8f0');
+  ctx.fillStyle = gRoof;
+  roundRect(ctx, cx - 72, cy - 23, 138, 46, 6);
   ctx.fill();
-  ctx.stroke();
-
-  // Roof luggage rack bars
-  ctx.strokeStyle = '#92400e';
+  ctx.strokeStyle = '#334155';
   ctx.lineWidth = 2;
-  ctx.strokeRect(cx - 50, cy - 14, 72, 28);
-  for (let x = cx - 40; x <= cx + 12; x += 12) {
-    ctx.beginPath();
-    ctx.moveTo(x, cy - 14);
-    ctx.lineTo(x, cy + 14);
+  ctx.stroke();
+
+  // Two clean white roof AC / escape hatches (exact mockup detail!)
+  [cx - 38, cx + 14].forEach(hx => {
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.8;
+    roundRect(ctx, hx - 16, cy - 12, 32, 24, 3);
+    ctx.fill();
     ctx.stroke();
-  }
-
-  // Windshield + TSRTC badge
-  ctx.fillStyle = '#38bdf8';
-  roundRect(ctx, cx + 56, cy - 20, 10, 40, 3);
-  ctx.fill();
-  ctx.strokeStyle = '#111827';
-  ctx.stroke();
-
-  ctx.fillStyle = '#b91c1c';
-  ctx.font = '900 10px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('TSRTC', cx + 38, cy + 4);
-
-  return { canvas: c, anchorX: cx, anchorY: cy };
-}
-
-function buildGulmohar() {
-  const { c, ctx } = makeCanvas(110, 110);
-  const cx = 55, cy = 55;
-
-  // Shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.2)';
-  ctx.beginPath();
-  ctx.arc(cx + 6, cy + 6, 40, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Leafy canopy lobes
-  ctx.fillStyle = '#2d6a36';
-  ctx.strokeStyle = '#16381b';
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const a = (i / 10) * Math.PI * 2;
-    const r = i % 2 === 0 ? 41 : 33;
-    const px = cx + Math.cos(a) * r;
-    const py = cy + Math.sin(a) * r;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Signature Hyderabad bright orange-red Gulmohar blossoms!
-  const spots = [
-    [-16, -14, 9], [14, -18, 10], [20, 8, 8], [-20, 12, 9],
-    [0, -24, 7], [-4, 18, 8], [10, 2, 7], [-12, -2, 6]
-  ];
-  spots.forEach(([dx, dy, r]) => {
-    ctx.fillStyle = '#ea580c';
-    ctx.beginPath();
-    ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fb923c';
-    ctx.beginPath();
-    ctx.arc(cx + dx - 1.5, cy + dy - 1.5, r * 0.5, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(hx - 10, cy - 7, 20, 14);
   });
 
-  // Trunk center
-  ctx.fillStyle = '#5c4033';
+  // Dark tinted curved front windshield
+  ctx.fillStyle = '#334155';
+  ctx.strokeStyle = '#1e242c';
+  ctx.lineWidth = 2.4;
+  roundRect(ctx, cx + 64, cy - 22, 11, 44, 4);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(186, 230, 253, 0.35)';
+  ctx.fillRect(cx + 66, cy - 18, 4, 36);
+
+  return { canvas: c, anchorX: cx, anchorY: cy };
+}
+
+// Lush rounded Gulmohar blossom tree (matches Option C lakeside park art!)
+function buildGulmohar() {
+  const { c, ctx } = makeCanvas(128, 128);
+  const cx = 64, cy = 64;
+
+  // Soft cast shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
   ctx.beginPath();
-  ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+  ctx.arc(cx + 7, cy + 8, 46, 0, Math.PI * 2);
   ctx.fill();
 
+  // Layered scalloped leafy canopy (organic rounded lobes instead of sharp star!)
+  const lobes = [
+    [-22, -14, 24], [18, -20, 23], [26, 8, 22], [6, 25, 23],
+    [-20, 18, 22], [-28, 2, 20], [0, -24, 21], [0, 0, 30]
+  ];
+  ctx.fillStyle = '#2d6a30';
+  ctx.strokeStyle = '#183a1a';
+  ctx.lineWidth = 4.5;
+  lobes.forEach(([dx, dy, r]) => {
+    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2); ctx.stroke();
+  });
+  lobes.forEach(([dx, dy, r]) => {
+    ctx.fillStyle = '#3c7e38';
+    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // Rich bright flame-orange / red Gulmohar flower clusters
+  const blossoms = [
+    [-20, -18, 13], [16, -22, 14], [24, 6, 13], [-24, 10, 13],
+    [2, -26, 11], [-6, 22, 13], [14, 20, 11], [6, -2, 12], [-10, -4, 10]
+  ];
+  blossoms.forEach(([dx, dy, r]) => {
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = '#7c2d12';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#f97316';
+    ctx.beginPath(); ctx.arc(cx + dx - 2, cy + dy - 2, r * 0.68, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fdba74';
+    ctx.beginPath(); ctx.arc(cx + dx - 3.5, cy + dy - 3.5, r * 0.3, 0, Math.PI * 2); ctx.fill();
+  });
+
+  return { canvas: c, anchorX: cx, anchorY: cy };
+}
+
+// Lush dark-green scalloped shade tree/bush for lakeside promenades & parks
+function buildLushBush() {
+  const { c, ctx } = makeCanvas(116, 116);
+  const cx = 58, cy = 58;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+  ctx.beginPath(); ctx.arc(cx + 6, cy + 7, 41, 0, Math.PI * 2); ctx.fill();
+
+  const lobes = [
+    [-18, -16, 22], [18, -14, 21], [22, 12, 20], [-2, 22, 21], [-22, 12, 20], [0, 0, 28]
+  ];
+  ctx.strokeStyle = '#1a3a18';
+  ctx.lineWidth = 4.5;
+  lobes.forEach(([dx, dy, r]) => {
+    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2); ctx.stroke();
+  });
+  lobes.forEach(([dx, dy, r]) => {
+    ctx.fillStyle = '#3f762b';
+    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2); ctx.fill();
+  });
+  // Sunlit crown highlights
+  [[-10, -10, 15], [10, -8, 13], [4, 8, 12], [-8, 10, 11]].forEach(([dx, dy, r]) => {
+    ctx.fillStyle = '#58943c';
+    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2); ctx.fill();
+  });
+
+  return { canvas: c, anchorX: cx, anchorY: cy };
+}
+
+// Top-down lakeside wooden park bench
+function buildParkBench() {
+  const { c, ctx } = makeCanvas(58, 28);
+  const cx = 29, cy = 14;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+  roundRect(ctx, cx - 22, cy - 6, 48, 16, 3);
+  ctx.fill();
+
+  ctx.fillStyle = '#c29b6c';
+  ctx.strokeStyle = '#292524';
+  ctx.lineWidth = 2.2;
+  roundRect(ctx, cx - 24, cy - 8, 48, 16, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#785a3a';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(cx - 22, cy - 2); ctx.lineTo(cx + 22, cy - 2);
+  ctx.moveTo(cx - 22, cy + 3); ctx.lineTo(cx + 22, cy + 3);
+  ctx.stroke();
+
+  // Iron armrests
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(cx - 23, cy - 8, 5, 16);
+  ctx.fillRect(cx + 18, cy - 8, 5, 16);
   return { canvas: c, anchorX: cx, anchorY: cy };
 }
 
@@ -1515,32 +1586,52 @@ function buildHowrahBridge() {
   return { canvas: c, anchorX: cx, anchorY: baseY };
 }
 
+// Mockup-Grade Serrated Tropical Palm Tree (notched palm fronds + dark midribs + soft shadow!)
 function buildPalmTree() {
-  const { c, ctx } = makeCanvas(116, 116);
-  const cx = 58, cy = 58;
-  ctx.fillStyle = 'rgba(0,0,0,0.2)';
-  ctx.beginPath(); ctx.arc(cx + 6, cy + 6, 36, 0, Math.PI * 2); ctx.fill();
+  const { c, ctx } = makeCanvas(148, 148);
+  const cx = 74, cy = 74;
 
-  // 7 sweeping tropical coconut palm fronds
-  for (let i = 0; i < 7; i++) {
-    const a = (i / 7) * Math.PI * 2;
+  // Soft cast shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+  ctx.beginPath(); ctx.arc(cx + 8, cy + 9, 46, 0, Math.PI * 2); ctx.fill();
+
+  // 8 sweeping serrated palm fronds (alternating rich & sunlit green)
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.18;
+    const len = i % 2 === 0 ? 58 : 50;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(a);
-    ctx.fillStyle = i % 2 === 0 ? '#16a34a' : '#22c55e';
-    ctx.strokeStyle = '#14532d';
-    ctx.lineWidth = 2;
+    ctx.fillStyle = i % 2 === 0 ? '#4d8b38' : '#65a844';
+    ctx.strokeStyle = '#1d3b17';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.quadraticCurveTo(22, -13, 46, 0);
-    ctx.quadraticCurveTo(22, 13, 0, 0);
-    ctx.fill(); ctx.stroke();
+    // Serrated upper edge
+    ctx.lineTo(14, -9); ctx.lineTo(18, -5);
+    ctx.lineTo(30, -13); ctx.lineTo(34, -7);
+    ctx.lineTo(46, -11); ctx.lineTo(len, 0);
+    // Serrated lower edge
+    ctx.lineTo(46, 11); ctx.lineTo(34, 7);
+    ctx.lineTo(30, 13); ctx.lineTo(18, 5);
+    ctx.lineTo(14, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Central leaf midrib
+    ctx.strokeStyle = '#2d5722';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(4, 0); ctx.lineTo(len - 5, 0); ctx.stroke();
     ctx.restore();
   }
-  // Coconuts cluster center
-  ctx.fillStyle = '#78350f';
+
+  // Crown coconuts center
+  ctx.fillStyle = '#5c3a21';
+  ctx.strokeStyle = '#1f140c';
+  ctx.lineWidth = 1.6;
   [[-4, -3], [4, -2], [0, 4]].forEach(([dx, dy]) => {
-    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   });
   return { canvas: c, anchorX: cx, anchorY: cy };
 }
@@ -1645,6 +1736,8 @@ export function getSprites() {
     taxi_kolkata_damaged: buildCityTaxi('kolkata', true),
     bus: buildBus(),
     gulmohar: buildGulmohar(),
+    bush: buildLushBush(),
+    bench: buildParkBench(),
     palm: buildPalmTree(),
     boulder: buildBoulder(),
     crate: buildCrate(false),
